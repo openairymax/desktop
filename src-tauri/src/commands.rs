@@ -895,21 +895,14 @@ pub async fn save_llm_provider(
         .unwrap_or("unknown")
         .to_string();
 
-    // gateway 白名单无 llm.save_provider：provider / secrets 由 gateway 统一管理，
-    // 此处仅验证 gateway 连通性，配置无需（也无法）下推到 gateway。
-    state
-        .backend
-        .send_jsonrpc("llm.list_models", serde_json::json!({}))
-        .await
-        .map_err(|e| {
-            format!(
-                "Gateway unavailable for save_llm_provider: {}. Please ensure AgentRT Gateway is running.",
-                e
-            )
-        })?;
-
-    log::info!("LLM provider '{}' accepted (managed by gateway)", provider_id);
-    Ok(config)
+    // 网关尚无 llm.save_provider 契约，不能只 ping 一次就回成功：
+    // 那会让前端误以为配置已持久化。明确失败并指向可用入口。
+    let _ = (provider_id, &state, &config);
+    Err(
+        "save_llm_provider 尚未实现：服务端未提供 provider 写入 RPC，请使用 \
+         airymaxrt 或 TUI /config 向导写入 model.yaml 与 secrets.env。"
+            .to_string(),
+    )
 }
 
 #[tauri::command]
@@ -919,21 +912,14 @@ pub async fn delete_llm_provider(
 ) -> Result<(), String> {
     log::info!("Deleting LLM provider: {}", provider_id);
 
-    // gateway 白名单无 llm.delete_provider：provider 由 gateway 侧管理，
-    // 此处仅验证 gateway 连通性后返回成功。
-    state
-        .backend
-        .send_jsonrpc("llm.list_models", serde_json::json!({}))
-        .await
-        .map_err(|e| {
-            format!(
-                "Gateway unavailable for delete_llm_provider: {}. Please ensure AgentRT Gateway is running.",
-                e
-            )
-        })?;
-
-    log::info!("LLM provider '{}' removed (managed by gateway)", provider_id);
-    Ok(())
+    // 网关尚无 llm.delete_provider 契约，不能验证连通性后直接回成功；
+    // 否则界面显示已删除而磁盘配置仍在。明确报错交由用户手工处理。
+    let _ = (provider_id, &state);
+    Err(
+        "delete_llm_provider 尚未实现：服务端未提供 provider 删除 RPC，请在 \
+         model.yaml 中移除对应条目并重启网关。"
+            .to_string(),
+    )
 }
 
 // ==================== Memory System Commands ====================
