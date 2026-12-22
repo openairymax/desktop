@@ -84,7 +84,6 @@ desktop/
 │   └── tauri.conf.json        # window / CSP / tray / bundle config
 ├── public/                    # Static assets + PWA manifest + service worker
 ├── e2e/                       # Playwright end-to-end tests
-├── .github/                   # CI workflows + CODEOWNERS
 ├── .eslintrc.json  .prettierrc  tsconfig.json
 ├── vite.config.ts             # Vite + PWA + dev proxy to gateway
 ├── vitest.config.ts  playwright.config.ts

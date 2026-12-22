@@ -76,7 +76,6 @@ desktop/
 │   └── tauri.conf.json        # 窗口 / CSP / 托盘 / 打包配置
 ├── public/                    # 静态资源 + PWA 清单 + Service Worker
 ├── e2e/                       # Playwright 端到端测试
-├── .github/                   # CI 工作流 + CODEOWNERS
 ├── .eslintrc.json  .prettierrc  tsconfig.json
 ├── vite.config.ts             # Vite + PWA + 网关开发代理
 ├── vitest.config.ts  playwright.config.ts
