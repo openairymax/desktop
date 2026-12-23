@@ -61,6 +61,7 @@ const PROVIDER_TEMPLATES = {
   openai: {
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
+    apiFormat: 'chat',
     models: ['gpt-4o', 'gpt-4-turbo', 'gpt-4', 'gpt-3.5-turbo'],
     icon: <Zap size={16} />,
     color: '#34c759',
@@ -68,6 +69,7 @@ const PROVIDER_TEMPLATES = {
   anthropic: {
     label: 'Anthropic Claude',
     baseUrl: 'https://api.anthropic.com/v1',
+    apiFormat: 'messages',
     models: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-3-20250722'],
     icon: <Sparkles size={16} />,
     color: '#d97706',
@@ -75,6 +77,7 @@ const PROVIDER_TEMPLATES = {
   ollama: {
     label: 'Ollama (本地)',
     baseUrl: import.meta.env.VITE_OLLAMA_URL || 'http://localhost:11434/v1',
+    apiFormat: 'local',
     models: ['llama3', 'qwen2.5', 'mistral', 'codellama'],
     icon: <Cpu size={16} />,
     color: '#007aff',
@@ -82,6 +85,7 @@ const PROVIDER_TEMPLATES = {
   deepseek: {
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
+    apiFormat: 'chat',
     models: ['deepseek-flash'],
     icon: <Brain size={16} />,
     color: '#0ea5e9',
@@ -203,6 +207,7 @@ const ModelConfig: React.FC = () => {
           baseUrl: newProv.baseUrl,
           apiKey: newProv.apiKey || undefined,
           model: newProv.model,
+          apiFormat: tpl.apiFormat,
         });
       }
       setProviders((prev) => [...prev, newProv]);
