@@ -21,6 +21,11 @@ import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAgentOS } from '../hooks/useAgentOS';
 import { logger } from '../utils/logger';
+import {
+  deleteLlmProvider,
+  isTauri,
+  saveLlmProvider,
+} from '../services/agentos-sdk';
 
 interface LLMProviderConfig {
   id: string;
@@ -106,6 +111,7 @@ const ModelConfig: React.FC = () => {
   const [_editingId, _setEditingId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [providerError, setProviderError] = useState<string | null>(null);
   const [newProviderType, setNewProviderType] = useState('openai');
   const [newApiKey, setNewApiKey] = useState('');
   const [newBaseUrl, setNewBaseUrl] = useState('');
@@ -126,8 +132,8 @@ const ModelConfig: React.FC = () => {
   // llm.list_models 从 gateway 拉取的真实可用模型（供"默认模型"下拉参考）
   const [availableModels, setAvailableModels] = useState<string[]>([]);
 
-  // 配置存储为本地 localStorage（gateway 无配置读写 REST 接口，配置由
-  // $AIRY_HOME/config/model.yaml 管理）；gateway 仅用于 llm.list_models 拉取真实模型参考。
+  // 桌面端（Tauri）新增/删除 provider 经 llm.save_provider / delete_provider
+  // 持久化到托管层并热重载；浏览器模式无 Tauri invoke，回退 localStorage。
   const loadAllData = useCallback(async () => {
     setLoading(true);
     try {
@@ -168,15 +174,16 @@ const ModelConfig: React.FC = () => {
     return () => { cancelled = true; };
   }, [loadAllData]);
 
-  // 配置仅存本地（gateway 无配置写入方法，不再发任何 REST 请求）
+  // 本地镜像用于浏览器模式与界面状态；Tauri 模式下增删以 RPC 成功为准。
   const saveAll = async () => {
     localStorage.setItem('agentos-config', JSON.stringify({ providers, systemParams, envVars }));
     localStorage.setItem('agentos-llm-providers', JSON.stringify(providers));
   };
 
   const handleAddProvider = async () => {
-    if (!newApiKey.trim()) return;
+    if (!newApiKey.trim() && newProviderType !== 'ollama') return;
     setSaving(true);
+    setProviderError(null);
     try {
       const tpl = PROVIDER_TEMPLATES[newProviderType as keyof typeof PROVIDER_TEMPLATES];
       const newProv: LLMProviderConfig = {
@@ -188,19 +195,41 @@ const ModelConfig: React.FC = () => {
         model: newModel || tpl.models[0],
         configured: true,
       };
+      if (isTauri()) {
+        await saveLlmProvider({
+          id: newProv.id,
+          name: newProv.name,
+          type: newProv.type,
+          baseUrl: newProv.baseUrl,
+          apiKey: newProv.apiKey || undefined,
+          model: newProv.model,
+        });
+      }
       setProviders((prev) => [...prev, newProv]);
       await saveAll();
+      setShowAddModal(false);
+      setNewApiKey('');
+      setNewBaseUrl('');
     } catch (e) {
-      // 本地保存失败：记录日志（不影响 UI 状态）
+      const msg = e instanceof Error ? e.message : String(e);
+      setProviderError(`保存提供商失败：${msg}`);
       logger.warn('保存提供商配置失败', e);
     }
-    setShowAddModal(false);
-    setNewApiKey('');
-    setNewBaseUrl('');
     setSaving(false);
   };
 
   const handleDeleteProvider = async (id: string) => {
+    setProviderError(null);
+    if (isTauri()) {
+      try {
+        await deleteLlmProvider(id);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setProviderError(`删除提供商失败：${msg}`);
+        logger.warn('删除提供商配置失败', e);
+        return;
+      }
+    }
     setProviders((prev) => prev.filter((p) => p.id !== id));
     await saveAll();
   };
@@ -296,7 +325,10 @@ const ModelConfig: React.FC = () => {
         </div>
         <button
           aria-label="添加模型提供商"
-          onClick={() => setShowAddModal(true)}
+          onClick={() => {
+            setProviderError(null);
+            setShowAddModal(true);
+          }}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -371,6 +403,21 @@ const ModelConfig: React.FC = () => {
           role="tabpanel"
           aria-labelledby="tab-providers"
           initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+          {providerError && (
+            <div
+              role="alert"
+              style={{
+                marginBottom: '12px',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                background: 'rgba(239, 68, 68, 0.12)',
+                color: '#ef4444',
+                fontSize: '13px',
+              }}
+            >
+              {providerError}
+            </div>
+          )}
           {loading ? (
             <div role="status" aria-live="polite" style={{ display: 'flex', justifyContent: 'center', padding: '60px' }}>
               <Loader2 size={28} className="spin" />
@@ -1128,6 +1175,12 @@ const ModelConfig: React.FC = () => {
                 </select>
               </div>
 
+              {providerError && (
+                <div role="alert" style={{ color: '#ef4444', fontSize: '13px' }}>
+                  {providerError}
+                </div>
+              )}
+
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                 <button
                   aria-label="取消"
@@ -1148,14 +1201,23 @@ const ModelConfig: React.FC = () => {
                 <button
                   aria-label="添加提供商"
                   onClick={handleAddProvider}
-                  disabled={!newApiKey.trim() || saving}
+                  disabled={(!newApiKey.trim() && newProviderType !== 'ollama') || saving}
                   style={{
                     padding: '8px 20px',
                     borderRadius: '8px',
                     border: 'none',
-                    background: !newApiKey.trim() ? 'var(--bg-tertiary)' : 'var(--primary-color)',
-                    color: !newApiKey.trim() ? 'var(--text-muted)' : 'white',
-                    cursor: !newApiKey.trim() ? 'not-allowed' : 'pointer',
+                    background:
+                      !newApiKey.trim() && newProviderType !== 'ollama'
+                        ? 'var(--bg-tertiary)'
+                        : 'var(--primary-color)',
+                    color:
+                      !newApiKey.trim() && newProviderType !== 'ollama'
+                        ? 'var(--text-muted)'
+                        : 'white',
+                    cursor:
+                      !newApiKey.trim() && newProviderType !== 'ollama'
+                        ? 'not-allowed'
+                        : 'pointer',
                     fontSize: '13px',
                     fontWeight: '500',
                     fontFamily: 'inherit',

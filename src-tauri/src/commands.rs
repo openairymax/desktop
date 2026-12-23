@@ -887,22 +887,15 @@ pub async fn save_llm_provider(
     config: serde_json::Value,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    log::info!("Saving LLM provider config: {:?}", config);
+    log::info!("Saving LLM provider via gateway llm.save_provider");
 
-    let provider_id = config
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
-
-    // 网关尚无 llm.save_provider 契约，不能只 ping 一次就回成功：
-    // 那会让前端误以为配置已持久化。明确失败并指向可用入口。
-    let _ = (provider_id, &state, &config);
-    Err(
-        "save_llm_provider 尚未实现：服务端未提供 provider 写入 RPC，请使用 \
-         airymaxrt 或 TUI /config 向导写入 model.yaml 与 secrets.env。"
-            .to_string(),
-    )
+    // g7：真实落盘与热重载都在 llm_d 服务域完成，桌面端只做透传；
+    // 校验/重载失败由网关错误码原样回给前端，不再本地伪造成功。
+    state
+        .backend
+        .send_jsonrpc("llm.save_provider", serde_json::json!({ "config": config }))
+        .await
+        .map_err(|e| format!("Failed to save LLM provider: {}", e))
 }
 
 #[tauri::command]
@@ -910,16 +903,29 @@ pub async fn delete_llm_provider(
     provider_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    log::info!("Deleting LLM provider: {}", provider_id);
+    log::info!("Deleting LLM provider {} via gateway llm.delete_provider", provider_id);
 
-    // 网关尚无 llm.delete_provider 契约，不能验证连通性后直接回成功；
-    // 否则界面显示已删除而磁盘配置仍在。明确报错交由用户手工处理。
-    let _ = (provider_id, &state);
-    Err(
-        "delete_llm_provider 尚未实现：服务端未提供 provider 删除 RPC，请在 \
-         model.yaml 中移除对应条目并重启网关。"
-            .to_string(),
-    )
+    let result = state
+        .backend
+        .send_jsonrpc(
+            "llm.delete_provider",
+            serde_json::json!({ "provider_id": provider_id }),
+        )
+        .await
+        .map_err(|e| format!("Failed to delete LLM provider: {}", e))?;
+
+    if result
+        .get("deleted")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "Gateway did not confirm provider deletion: {}",
+            result
+        ))
+    }
 }
 
 // ==================== Memory System Commands ====================
