@@ -91,7 +91,7 @@ pub async fn send_protocol_message(
     let start = std::time::Instant::now();
 
     let result = match message.protocol.as_str() {
-        // jsonrpc：直接透传到 gateway JSON-RPC 接口（POST /api/）
+        // jsonrpc：直接透传到 gateway JSON-RPC 接口（POST /）
         "jsonrpc" | "json-rpc" => client.send_jsonrpc(&message.method, message.params).await,
         // gateway 契约无 protocol.translate：mcp / a2a / openai 协议适配
         // 由 gateway 内部完成，桌面端不支持直接透传，返回明确错误
@@ -192,15 +192,7 @@ pub async fn get_protocol_capabilities(
 }
 
 fn get_backend_client(state: &AppState) -> Result<BackendClient, String> {
-    let config = state.config.lock().map_err(|e| e.to_string())?;
-    Ok(BackendClient::new(crate::backend_client::BackendConfig {
-        gateway_url: config
-            .gateway_url
-            .clone()
-            .unwrap_or_else(|| format!("http://127.0.0.1:{}", 8080)),
-        timeout_seconds: config.timeout_seconds,
-        api_key: config.api_key.clone(),
-    }))
+    Ok(state.backend.clone())
 }
 
 fn adapter_to_info(adapter: &ProtocolAdapter) -> ProtocolInfo {

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -11,12 +12,41 @@ pub struct BackendConfig {
 }
 
 const DEFAULT_GATEWAY_HOST: &str = "127.0.0.1";
-const DEFAULT_GATEWAY_PORT: u16 = 8080;
+const DEFAULT_GATEWAY_PORT: u16 = 2027;
+
+fn settings_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("airymax-agentrt").join("settings.json"))
+}
+
+fn read_settings() -> HashMap<String, String> {
+    let Some(path) = settings_path() else {
+        return HashMap::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn write_settings(settings: &HashMap<String, String>) -> Result<(), String> {
+    let Some(path) = settings_path() else {
+        return Err("Cannot resolve user config directory".to_string());
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create config directory: {}", e))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let body = serde_json::to_vec_pretty(settings)
+        .map_err(|e| format!("Failed to encode settings: {}", e))?;
+    std::fs::write(&tmp, body).map_err(|e| format!("Failed to write settings: {}", e))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("Failed to persist settings: {}", e))
+}
 
 impl Default for BackendConfig {
     fn default() -> Self {
-        // 默认网关：http://127.0.0.1:8080（gateway_d 默认监听 8080）。
-        // 可配置性：环境变量 AIRY_GATEWAY_URL 覆盖默认值，构造参数 BackendConfig 也可覆盖。
+        // 默认网关：http://127.0.0.1:2027（gateway_d 默认监听 2027）。
+        // 可配置性：环境变量 AIRY_GATEWAY_URL、持久化设置与构造参数均可覆盖。
         let gateway_url = std::env::var("AIRY_GATEWAY_URL").unwrap_or_else(|_| {
             format!("http://{}:{}", DEFAULT_GATEWAY_HOST, DEFAULT_GATEWAY_PORT)
         });
@@ -38,16 +68,39 @@ pub struct BackendClient {
 
 impl BackendClient {
     pub fn new(config: BackendConfig) -> Self {
+        let persisted = read_settings();
+        let mut cfg = config;
+        if let Some(url) = persisted.get("gatewayUrl") {
+            if !url.trim().is_empty() {
+                cfg.gateway_url = url.trim_end_matches('/').to_string();
+            }
+        }
+        if let Some(t) = persisted.get("timeoutSeconds").and_then(|v| v.parse::<u64>().ok()) {
+            if t > 0 {
+                cfg.timeout_seconds = t;
+            }
+        }
+        if let Some(key) = persisted.get("apiKey") {
+            cfg.api_key = if key.trim().is_empty() {
+                None
+            } else {
+                Some(key.trim().to_string())
+            };
+        }
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(config.timeout_seconds))
+            .timeout(std::time::Duration::from_secs(cfg.timeout_seconds))
             .build()
             .unwrap_or_default();
 
         Self {
-            config: Arc::new(RwLock::new(config)),
+            config: Arc::new(RwLock::new(cfg)),
             http,
-            local_config: Arc::new(RwLock::new(HashMap::new())),
+            local_config: Arc::new(RwLock::new(persisted)),
         }
+    }
+
+    pub async fn config_snapshot(&self) -> BackendConfig {
+        self.config.read().await.clone()
     }
 
     #[allow(dead_code)]
@@ -176,6 +229,24 @@ impl BackendClient {
 
     /// 读取配置：gateway 白名单无通用配置方法，改为客户端本地内存存储
     pub async fn get_config(&self, key: &str) -> Result<ConfigEntry, String> {
+        if key == "gatewayUrl" {
+            return Ok(ConfigEntry {
+                key: key.to_string(),
+                value: self.get_gateway_url().await,
+                namespace: None,
+                version: None,
+                source: Some("runtime".to_string()),
+            });
+        }
+        if key == "timeoutSeconds" {
+            return Ok(ConfigEntry {
+                key: key.to_string(),
+                value: self.config.read().await.timeout_seconds.to_string(),
+                namespace: None,
+                version: None,
+                source: Some("runtime".to_string()),
+            });
+        }
         let store = self.local_config.read().await;
         match store.get(key) {
             Some(value) => Ok(ConfigEntry {
@@ -191,8 +262,34 @@ impl BackendClient {
 
     /// 写入配置：gateway 白名单无通用配置方法，改为客户端本地内存存储
     pub async fn set_config(&self, key: &str, value: &str) -> Result<ConfigEntry, String> {
-        let mut store = self.local_config.write().await;
-        store.insert(key.to_string(), value.to_string());
+        {
+            let mut store = self.local_config.write().await;
+            store.insert(key.to_string(), value.to_string());
+            write_settings(&store)?;
+        }
+        {
+            let mut cfg = self.config.write().await;
+            match key {
+                "gatewayUrl" if !value.trim().is_empty() => {
+                    cfg.gateway_url = value.trim().trim_end_matches('/').to_string();
+                }
+                "timeoutSeconds" => {
+                    if let Ok(t) = value.trim().parse::<u64>() {
+                        if t > 0 {
+                            cfg.timeout_seconds = t;
+                        }
+                    }
+                }
+                "apiKey" => {
+                    cfg.api_key = if value.trim().is_empty() {
+                        None
+                    } else {
+                        Some(value.trim().to_string())
+                    };
+                }
+                _ => {}
+            }
+        }
         Ok(ConfigEntry {
             key: key.to_string(),
             value: value.to_string(),
@@ -286,7 +383,7 @@ impl BackendClient {
         Ok(adapters)
     }
 
-    /// 发送 JSON-RPC 请求到 gateway（POST {gateway_url}/api/）
+    /// 发送 JSON-RPC 请求到 gateway（POST {gateway_url}/）
     ///
     /// 请求：{"jsonrpc":"2.0","id":"<uuid>","method":"<ns>.<method>","params":{...}}
     /// 响应：{"jsonrpc":"2.0","result":...,"id":...} 或 error 结构
@@ -295,7 +392,8 @@ impl BackendClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let url = format!("{}/api/", self.get_gateway_url().await);
+        let base = self.get_gateway_url().await;
+        let url = format!("{}/", base.trim_end_matches('/'));
         let body = serde_json::json!({
             "jsonrpc": "2.0",
             "id": uuid::Uuid::new_v4().to_string(),
@@ -333,7 +431,10 @@ impl BackendClient {
         body: Option<serde_json::Value>,
     ) -> Result<reqwest::Response, String> {
         let config = self.config.read().await;
-        let mut req = self.http.request(method, url);
+        let mut req = self
+            .http
+            .request(method, url)
+            .timeout(std::time::Duration::from_secs(config.timeout_seconds));
 
         if let Some(ref api_key) = config.api_key {
             req = req.header("Authorization", format!("Bearer {}", api_key));

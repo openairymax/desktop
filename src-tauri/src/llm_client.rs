@@ -69,7 +69,7 @@ impl LLMClient {
         Self { http, gateway_url }
     }
 
-    /// 对话：调用 gateway agent.run（JSON-RPC POST {gateway_url}/api/），解析对话结果
+    /// 对话：调用 gateway agent.run（JSON-RPC POST {gateway_url}/），解析对话结果
     pub async fn chat(&self, request: &ChatRequest) -> Result<ChatResponse, String> {
         log::info!(
             "LLM chat via gateway agent.run: model={}, messages={}",
@@ -107,7 +107,7 @@ impl LLMClient {
             success: true,
             latency_ms,
             models,
-            message: "Gateway connection successful (JSON-RPC /api/)".to_string(),
+            message: "Gateway connection successful (JSON-RPC /)".to_string(),
         })
     }
 
@@ -197,13 +197,13 @@ impl LLMClient {
         }
     }
 
-    /// 发送 JSON-RPC 请求到 gateway（POST {gateway_url}/api/）
+    /// 发送 JSON-RPC 请求到 gateway（POST {gateway_url}/）
     async fn send_jsonrpc(
         &self,
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let url = format!("{}/api/", self.gateway_url);
+        let url = format!("{}/", self.gateway_url.trim_end_matches('/'));
         let body = serde_json::json!({
             "jsonrpc": "2.0",
             "id": uuid::Uuid::new_v4().to_string(),

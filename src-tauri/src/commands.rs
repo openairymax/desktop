@@ -74,11 +74,16 @@ fn validate_cli_command(command: &str) -> Result<(), String> {
 }
 
 fn validate_url(url: &str) -> Result<(), String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|e| format!("Invalid URL '{}': {}", url, e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
         return Err(format!(
             "Only http:// and https:// URLs are allowed, got: {}",
             url
         ));
+    }
+    if parsed.host_str().is_none() {
+        return Err(format!("URL has no host: {}", url));
     }
     Ok(())
 }
@@ -273,6 +278,7 @@ pub async fn start_services(
 
     let args = match mode.as_str() {
         "prod" => vec![
+            "compose".to_string(),
             "--env-file".to_string(),
             "../.env.production".to_string(),
             "-f".to_string(),
@@ -280,14 +286,15 @@ pub async fn start_services(
             "up".to_string(),
             "-d".to_string(),
         ],
-        _ => vec!["up".to_string(), "-d".to_string()],
+        _ => vec![
+            "compose".to_string(),
+            "up".to_string(),
+            "-d".to_string(),
+        ],
     };
 
     let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-
-    cli::execute_command("docker", &["compose"], Some(&docker_dir), 120)
-        .and_then(|_| cli::execute_command("docker", &args_refs, Some(&docker_dir), 300))
-        .map_err(|e| e.to_string())
+    cli::execute_command("docker", &args_refs, Some(&docker_dir), 300).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -320,7 +327,12 @@ pub async fn get_logs(
 
     let tail_count = tail.unwrap_or(100).to_string();
 
-    let mut args: Vec<String> = vec!["logs".to_string(), "--tail".to_string(), tail_count];
+    let mut args: Vec<String> = vec![
+        "compose".to_string(),
+        "logs".to_string(),
+        "--tail".to_string(),
+        tail_count,
+    ];
 
     if let Some(svc) = service {
         args.push(svc);
@@ -505,6 +517,11 @@ pub async fn open_terminal(
                 .to_string()
         });
 
+        let path = std::path::Path::new(&dir);
+        if !path.is_dir() {
+            return Err(format!("Working directory does not exist: {}", dir));
+        }
+
         std::process::Command::new("open")
             .args(["-a", "Terminal", &dir])
             .spawn()
@@ -515,9 +532,14 @@ pub async fn open_terminal(
     {
         let dir = working_dir
             .unwrap_or_else(|| std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string()));
+        let path = std::path::Path::new(&dir);
+        if !path.is_dir() {
+            return Err(format!("Working directory does not exist: {}", dir));
+        }
 
         std::process::Command::new("cmd")
-            .args(["/k", "cd", "/d", &dir])
+            .arg("/K")
+            .current_dir(path)
             .spawn()
             .map_err(|e| format!("Failed to open terminal: {}", e))?;
     }
@@ -530,14 +552,26 @@ pub async fn open_terminal(
                 .to_string_lossy()
                 .to_string()
         });
+        let path = std::path::Path::new(&dir);
+        if !path.is_dir() {
+            return Err(format!("Working directory does not exist: {}", dir));
+        }
 
         let terminals = ["gnome-terminal", "konsole", "xfce4-terminal", "xterm"];
-
         for terminal in &terminals {
             if which::which(terminal).is_ok() {
-                std::process::Command::new(terminal)
-                    .args(["--working-directory=", &dir])
-                    .spawn()
+                let mut cmd = std::process::Command::new(terminal);
+                cmd.current_dir(path);
+                match *terminal {
+                    "gnome-terminal" | "xfce4-terminal" => {
+                        cmd.arg(format!("--working-directory={}", dir));
+                    }
+                    "konsole" => {
+                        cmd.args(["--workdir", &dir]);
+                    }
+                    _ => {}
+                }
+                cmd.spawn()
                     .map_err(|e| format!("Failed to open terminal: {}", e))?;
                 return Ok(());
             }
@@ -571,7 +605,7 @@ pub async fn check_for_updates(_state: State<'_, AppState>) -> Result<UpdateInfo
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
-    let release_url = "https://api.github.com/repos/SpharxTeam/AgentRT/releases/latest";
+    let release_url = "https://api.github.com/repos/openairymax/agentrt/releases/latest";
 
     match client.get(release_url).send().await {
         Ok(resp) => {
@@ -597,7 +631,7 @@ pub async fn check_for_updates(_state: State<'_, AppState>) -> Result<UpdateInfo
                 let html_url = json
                     .get("html_url")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("https://github.com/SpharxTeam/AgentRT/releases")
+                    .unwrap_or("https://github.com/openairymax/agentrt/releases")
                     .to_string();
 
                 let update_available = current_version != latest_version;
@@ -622,7 +656,7 @@ pub async fn check_for_updates(_state: State<'_, AppState>) -> Result<UpdateInfo
                     current_version,
                     latest_version: "unknown".to_string(),
                     update_available: false,
-                    release_url: "https://github.com/SpharxTeam/AgentRT/releases".to_string(),
+                    release_url: "https://github.com/openairymax/agentrt/releases".to_string(),
                     release_notes: format!("Unable to check for updates (HTTP {})", resp.status()),
                 })
             }
@@ -633,7 +667,7 @@ pub async fn check_for_updates(_state: State<'_, AppState>) -> Result<UpdateInfo
                 current_version,
                 latest_version: "unknown".to_string(),
                 update_available: false,
-                release_url: "https://github.com/SpharxTeam/AgentRT/releases".to_string(),
+                release_url: "https://github.com/openairymax/agentrt/releases".to_string(),
                 release_notes: format!("Unable to check for updates: {}", e),
             })
         }
@@ -1511,18 +1545,44 @@ pub async fn save_settings(
     settings: serde_json::Value,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    if let Some(obj) = settings.as_object() {
-        for (key, value) in obj {
-            let val_str = match value {
-                serde_json::Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            match state.backend.set_config(key, &val_str).await {
-                Ok(_) => {}
-                Err(e) => {
-                    log::warn!("Failed to save setting '{}': {}", key, e);
-                }
+    let Some(obj) = settings.as_object() else {
+        return Err("Settings payload must be a JSON object".to_string());
+    };
+
+    if let Some(url) = obj.get("gatewayUrl").and_then(|v| v.as_str()) {
+        validate_url(url)?;
+    }
+    if let Some(timeout) = obj.get("timeoutSeconds").and_then(|v| v.as_u64()) {
+        if timeout == 0 || timeout > 3600 {
+            return Err("timeoutSeconds must be between 1 and 3600".to_string());
+        }
+    }
+
+    for (key, value) in obj {
+        let val_str = match value {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        state
+            .backend
+            .set_config(key, &val_str)
+            .await
+            .map_err(|e| format!("Failed to save setting '{}': {}", key, e))?;
+        if key == "gatewayUrl" {
+            let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
+            cfg.gateway_url = Some(val_str.trim_end_matches('/').to_string());
+        } else if key == "timeoutSeconds" {
+            if let Ok(t) = val_str.parse::<u64>() {
+                let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
+                cfg.timeout_seconds = t;
             }
+        } else if key == "apiKey" {
+            let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
+            cfg.api_key = if val_str.trim().is_empty() {
+                None
+            } else {
+                Some(val_str.trim().to_string())
+            };
         }
     }
     log::info!("Settings saved");
@@ -1533,26 +1593,38 @@ pub async fn save_settings(
 pub async fn load_settings(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let mut settings = serde_json::Map::new();
 
-    for key in &["language", "theme", "serviceMode", "gatewayUrl"] {
+    for key in &["language", "theme", "serviceMode", "gatewayUrl", "timeoutSeconds"] {
         if let Ok(entry) = state.backend.get_config(key).await {
             settings.insert(entry.key.clone(), serde_json::Value::String(entry.value));
         }
     }
 
-    if settings.is_empty() {
+    if !settings.contains_key("language") {
         settings.insert(
             "language".to_string(),
             serde_json::Value::String("zh".to_string()),
         );
+    }
+    if !settings.contains_key("theme") {
         settings.insert(
             "theme".to_string(),
             serde_json::Value::String("light".to_string()),
         );
+    }
+    if !settings.contains_key("serviceMode") {
         settings.insert(
             "serviceMode".to_string(),
             serde_json::Value::String("dev".to_string()),
         );
     }
+    settings.insert(
+        "gatewayUrl".to_string(),
+        serde_json::Value::String(state.backend.get_gateway_url().await),
+    );
+    settings.insert(
+        "timeoutSeconds".to_string(),
+        serde_json::Value::String(state.backend.config_snapshot().await.timeout_seconds.to_string()),
+    );
 
     Ok(serde_json::Value::Object(settings))
 }

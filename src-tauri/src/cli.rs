@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -29,7 +30,7 @@ impl Default for CliConfig {
             project_root: None,
             docker_compose_path: None,
             timeout_seconds: 300,
-            gateway_url: Some(format!("http://127.0.0.1:{}", 8080)),
+            gateway_url: Some(format!("http://127.0.0.1:{}", 2027)),
             api_key: None,
         }
     }
@@ -93,7 +94,7 @@ pub fn execute_command(
     program: &str,
     args: &[&str],
     working_dir: Option<&str>,
-    _timeout_secs: u64,
+    timeout_secs: u64,
 ) -> Result<CliCommandResult> {
     let start = Instant::now();
 
@@ -108,8 +109,8 @@ pub fn execute_command(
 
     log::debug!("Executing command: {} {}", program, args.join(" "));
 
-    let output = match cmd.output() {
-        Ok(output) => output,
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
         Err(e) => {
             return Ok(CliCommandResult {
                 success: false,
@@ -121,16 +122,71 @@ pub fn execute_command(
         }
     };
 
-    let duration_ms = start.elapsed().as_millis();
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
 
-    let result = CliCommandResult {
-        success: output.status.success(),
-        stdout,
-        stderr,
-        exit_code: output.status.code().unwrap_or(-1),
-        duration_ms,
+    let timeout = Duration::from_secs(timeout_secs.max(1));
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                timed_out = true;
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                let _ = child.kill();
+                return Ok(CliCommandResult {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: format!("Failed to wait for command: {}", e),
+                    exit_code: -1,
+                    duration_ms: start.elapsed().as_millis(),
+                });
+            }
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&stdout_reader.join().unwrap_or_default()).to_string();
+    let stderr = String::from_utf8_lossy(&stderr_reader.join().unwrap_or_default()).to_string();
+    let result = if timed_out {
+        CliCommandResult {
+            success: false,
+            stdout,
+            stderr: format!("Command timed out after {} seconds", timeout_secs.max(1)),
+            exit_code: -1,
+            duration_ms: start.elapsed().as_millis(),
+        }
+    } else {
+        let (success, exit_code) = match status {
+            Some(s) => (s.success(), s.code().unwrap_or(-1)),
+            None => (false, -1),
+        };
+        CliCommandResult {
+            success,
+            stdout,
+            stderr,
+            exit_code,
+            duration_ms: start.elapsed().as_millis(),
+        }
     };
 
     if result.success {
