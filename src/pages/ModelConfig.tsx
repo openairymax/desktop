@@ -9,8 +9,6 @@ import {
   Globe,
   Cpu,
   Sparkles,
-  Eye,
-  EyeOff,
   Settings,
   Database,
   Save,
@@ -21,6 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAgentOS } from '../hooks/useAgentOS';
 import { logger } from '../utils/logger';
+import { maskSecret } from '../utils/secret';
 import {
   deleteLlmProvider,
   isTauri,
@@ -120,7 +119,6 @@ const ModelConfig: React.FC = () => {
   const [newApiKey, setNewApiKey] = useState('');
   const [newBaseUrl, setNewBaseUrl] = useState('');
   const [newModel, setNewModel] = useState('');
-  const [showApiKey, setShowApiKey] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<
     Record<string, { success: boolean; message: string; latency?: number }>
   >({});
@@ -145,7 +143,14 @@ const ModelConfig: React.FC = () => {
       if (stored) {
         try {
           const parsed = JSON.parse(stored);
-          if (parsed.providers?.length > 0) setProviders(parsed.providers);
+          if (parsed.providers?.length > 0) {
+            const clean = (parsed.providers as LLMProviderConfig[]).map((provider) => {
+              const copy = { ...provider };
+              delete copy.apiKey;
+              return copy;
+            });
+            setProviders(clean);
+          }
           if (parsed.systemParams)
             setSystemParams((prev) => ({ ...prev, ...(parsed.systemParams as object) }));
           if (parsed.envVars)
@@ -180,8 +185,16 @@ const ModelConfig: React.FC = () => {
 
   // 本地镜像用于浏览器模式与界面状态；Tauri 模式下增删以 RPC 成功为准。
   const saveAll = async () => {
-    localStorage.setItem('agentos-config', JSON.stringify({ providers, systemParams, envVars }));
-    localStorage.setItem('agentos-llm-providers', JSON.stringify(providers));
+    const safeProviders = providers.map((provider) => {
+      const copy = { ...provider };
+      delete copy.apiKey;
+      return copy;
+    });
+    localStorage.setItem(
+      'agentos-config',
+      JSON.stringify({ providers: safeProviders, systemParams, envVars }),
+    );
+    localStorage.setItem('agentos-llm-providers', JSON.stringify(safeProviders));
   };
 
   const handleAddProvider = async () => {
@@ -542,6 +555,11 @@ const ModelConfig: React.FC = () => {
                     >
                       <span style={{ color: 'var(--text-muted)' }}>模型:</span> {p.model}
                     </div>
+                    {p.apiKey && (
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                        API Key: {maskSecret(p.apiKey)}
+                      </div>
+                    )}
                     <div
                       style={{
                         fontSize: '11px',
@@ -1062,7 +1080,7 @@ const ModelConfig: React.FC = () => {
                   <input
                     role="textbox"
                     aria-label="API Key"
-                    type={showApiKey === 'new' ? 'text' : 'password'}
+                    type="password"
                     value={newApiKey}
                     onChange={(e) => setNewApiKey(e.target.value)}
                     placeholder="sk-..."
@@ -1080,24 +1098,6 @@ const ModelConfig: React.FC = () => {
                       boxSizing: 'border-box',
                     }}
                   />
-                  <button
-                    aria-label="显示/隐藏 API Key"
-                    aria-pressed={showApiKey === 'new'}
-                    onClick={() => setShowApiKey(showApiKey === 'new' ? null : 'new')}
-                    style={{
-                      position: 'absolute',
-                      right: '8px',
-                      top: '50%',
-                      transform: 'translateY(-50%)',
-                      background: 'none',
-                      border: 'none',
-                      cursor: 'pointer',
-                      color: 'var(--text-muted)',
-                      padding: '2px',
-                    }}
-                  >
-                    {showApiKey === 'new' ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
                 </div>
               </div>
 

@@ -35,7 +35,7 @@ interface ServiceConfig {
 function defaultConfig(): ServiceConfig {
   return {
     endpoint: localStorage.getItem('agentos-endpoint') || DEFAULT_ENDPOINT,
-    apiKey: localStorage.getItem('agentos-api-key') || undefined,
+    apiKey: undefined,
     timeout: DEFAULT_TIMEOUT,
   };
 }
@@ -1249,9 +1249,7 @@ export class AgentOSClient {
   updateConfig(config: Partial<ServiceConfig>) {
     this.config = { ...this.config, ...config };
     localStorage.setItem('agentos-endpoint', this.config.endpoint);
-    if (this.config.apiKey) {
-      localStorage.setItem('agentos-api-key', this.config.apiKey);
-    }
+    localStorage.removeItem('agentos-api-key');
     this.tasks = new TaskService(this.config);
     this.memories = new MemoryService(this.config);
     this.sessions = new SessionService(this.config);

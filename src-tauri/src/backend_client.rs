@@ -35,11 +35,32 @@ fn write_settings(settings: &HashMap<String, String>) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create config directory: {}", e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
     }
     let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_vec_pretty(settings)
         .map_err(|e| format!("Failed to encode settings: {}", e))?;
-    std::fs::write(&tmp, body).map_err(|e| format!("Failed to write settings: {}", e))?;
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp)
+            .map_err(|e| format!("Failed to open settings temp file: {}", e))?;
+        file.write_all(&body)
+            .map_err(|e| format!("Failed to write settings: {}", e))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed to sync settings: {}", e))?;
+    }
     std::fs::rename(&tmp, &path).map_err(|e| format!("Failed to persist settings: {}", e))
 }
 

@@ -63,7 +63,8 @@ describe('AgentOSClient Service', () => {
       expect(client.config.endpoint).toBe('http://new-endpoint:3000');
       expect(client.config.apiKey).toBe('new-key');
       expect(localStorage.getItem('agentos-endpoint')).toBe('http://new-endpoint:3000');
-      expect(localStorage.getItem('agentos-api-key')).toBe('new-key');
+      expect(localStorage.getItem('agentos-api-key')).toBeNull();
+      expect(client.config.apiKey).toBe('new-key');
     });
   });
 
