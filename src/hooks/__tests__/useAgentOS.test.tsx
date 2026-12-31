@@ -8,14 +8,14 @@ vi.mock('../../services/agentos.service', () => {
     version: '0.1.1',
     services: [],
   });
-  const mockGetEndpoint = vi.fn().mockReturnValue('http://localhost:8080');
+  const mockGetEndpoint = vi.fn().mockReturnValue('http://localhost:2027');
   const mockConnect = vi.fn().mockResolvedValue(undefined);
   const mockDisconnect = vi.fn();
   const mockUpdateConfig = vi.fn();
 
   class MockAgentOSClient {
     testConnection = mockTestConnection;
-    config = { endpoint: 'http://localhost:8080' };
+    config = { endpoint: 'http://localhost:2027' };
     getEndpoint = mockGetEndpoint;
     connect = mockConnect;
     disconnect = mockDisconnect;

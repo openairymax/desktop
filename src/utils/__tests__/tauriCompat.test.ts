@@ -4,7 +4,7 @@ describe('tauriCompat invoke', () => {
   beforeEach(() => {
     vi.resetModules();
     localStorage.clear();
-    localStorage.setItem('agentos-endpoint', 'http://localhost:8080');
+    localStorage.setItem('agentos-endpoint', 'http://localhost:2027');
     vi.doMock('@tauri-apps/api/core', () => ({
       invoke: vi.fn().mockRejectedValue(new Error('Tauri not available in test')),
     }));

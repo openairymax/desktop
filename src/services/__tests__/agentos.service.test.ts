@@ -33,11 +33,11 @@ describe('AgentOSClient Service', () => {
 
     it('creates client with custom config', () => {
       const client = new AgentOSClient({
-        endpoint: 'http://custom:8080',
+        endpoint: 'http://custom:2027',
         apiKey: 'test-key',
         timeout: 5000,
       });
-      expect(client.config.endpoint).toBe('http://custom:8080');
+      expect(client.config.endpoint).toBe('http://custom:2027');
       expect(client.config.apiKey).toBe('test-key');
       expect(client.config.timeout).toBe(5000);
     });
