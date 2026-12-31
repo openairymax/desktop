@@ -181,6 +181,25 @@ function extractText(result: unknown): string {
 }
 
 // 从 result 中提取真实 token 用量（无则返回 undefined，不编造）
+// 0.1.21 B7-26：统一 tokens 对象 {input, output, total} 与 usage 同源，
+// 缺省为 0 且恒为数字三键，不再用空值兜底掩盖缺失。
+function hasTokenKeys(u: Record<string, unknown>): boolean {
+  const keys = [
+    'input',
+    'output',
+    'total',
+    'prompt',
+    'completion',
+    'prompt_tokens',
+    'completion_tokens',
+    'total_tokens',
+    'promptTokens',
+    'completionTokens',
+    'totalTokens',
+  ];
+  return keys.some((k) => typeof u[k] === 'number');
+}
+
 function extractUsage(
   result: unknown,
 ): { promptTokens: number; completionTokens: number; totalTokens: number } | undefined {
@@ -189,12 +208,17 @@ function extractUsage(
   const usage = obj['usage'] ?? obj['token_usage'] ?? obj['tokens'];
   if (usage && typeof usage === 'object') {
     const u = usage as Record<string, unknown>;
-    const prompt = getInt64(u, 'prompt_tokens') || getInt64(u, 'promptTokens') || 0;
-    const completion = getInt64(u, 'completion_tokens') || getInt64(u, 'completionTokens') || 0;
-    const total = getInt64(u, 'total_tokens') || getInt64(u, 'totalTokens') || prompt + completion;
-    if (prompt || completion || total) {
-      return { promptTokens: prompt, completionTokens: completion, totalTokens: total };
-    }
+    if (!hasTokenKeys(u)) return undefined;
+    const prompt =
+      getInt64(u, 'prompt_tokens') || getInt64(u, 'promptTokens') || getInt64(u, 'prompt') ||
+      getInt64(u, 'input');
+    const completion =
+      getInt64(u, 'completion_tokens') || getInt64(u, 'completionTokens') ||
+      getInt64(u, 'completion') || getInt64(u, 'output');
+    const total =
+      getInt64(u, 'total_tokens') || getInt64(u, 'totalTokens') || getInt64(u, 'total') ||
+      prompt + completion;
+    return { promptTokens: prompt, completionTokens: completion, totalTokens: total };
   }
   const prompt = getInt64(obj, 'prompt_tokens') || getInt64(obj, 'promptTokens');
   const completion = getInt64(obj, 'completion_tokens') || getInt64(obj, 'completionTokens');

@@ -343,6 +343,28 @@ describe('AgentOSClient Service', () => {
       expect(body.params.prompt).toBe('hi');
     });
 
+    it('maps unified tokens object {input,output,total} to usage', async () => {
+      const client = new AgentOSClient();
+      mockFetch.mockResolvedValueOnce(
+        rpcResult({ output: 'hi', tokens: { input: 12, output: 3, total: 15 } }),
+      );
+
+      const detail = await client.agents.invokeDetailed('agent-a', 'hi');
+
+      expect(detail.usage).toEqual({ promptTokens: 12, completionTokens: 3, totalTokens: 15 });
+    });
+
+    it('keeps zero-valued tokens instead of reporting undefined', async () => {
+      const client = new AgentOSClient();
+      mockFetch.mockResolvedValueOnce(
+        rpcResult({ output: 'hi', tokens: { input: 0, output: 0, total: 0 } }),
+      );
+
+      const detail = await client.agents.invokeDetailed('agent-a', 'hi');
+
+      expect(detail.usage).toEqual({ promptTokens: 0, completionTokens: 0, totalTokens: 0 });
+    });
+
     it('terminates agent via a2a.unregister_agent', async () => {
       const client = new AgentOSClient();
       mockFetch.mockResolvedValueOnce(rpcResult({}));
