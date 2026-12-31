@@ -109,11 +109,11 @@ export default defineConfig(async () => ({
     proxy: {
       // AgentRT Gateway 统一 JSON-RPC 端点（POST /api/），无任何 REST 资源路径
       '/api': {
-        target: process.env.VITE_API_BASE_URL || 'http://localhost:8080',
+        target: process.env.VITE_API_BASE_URL || 'http://localhost:2027',
         changeOrigin: true,
       },
       '/ws': {
-        target: process.env.VITE_WS_URL || 'ws://localhost:8080',
+        target: process.env.VITE_WS_URL || 'ws://localhost:2028',
         ws: true,
         changeOrigin: true,
       },

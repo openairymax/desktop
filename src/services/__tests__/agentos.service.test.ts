@@ -27,7 +27,7 @@ describe('AgentOSClient Service', () => {
   describe('Constructor', () => {
     it('creates client with default config', () => {
       const client = new AgentOSClient();
-      expect(client.config.endpoint).toBe('http://localhost:8080');
+      expect(client.config.endpoint).toBe('http://localhost:2027');
       expect(client.config.timeout).toBe(30000);
     });
 

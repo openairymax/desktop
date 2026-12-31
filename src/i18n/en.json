@@ -449,7 +449,7 @@
       "connectionTest": {
         "title": "Connection Test",
         "endpointAddress": "Endpoint Address",
-        "endpointPlaceholder": "http://localhost:8080",
+        "endpointPlaceholder": "http://localhost:2027",
         "testButton": "Test {protocol} Connection",
         "testing": "Testing...",
         "success": "✅",

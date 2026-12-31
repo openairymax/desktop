@@ -31,7 +31,7 @@ Powered by OpenAirymax
 
 应用基于 **Tauri v2**（Rust 2021 edition 内核）构建的跨平台（Windows / macOS / Linux）
 原生外壳，前端采用 **React 18 + TypeScript 5 + Vite 5**。支持离线优先 PWA、系统托盘集成、
-全局快捷键，并内置连接到本地运行的 AgentRT 网关（默认 `http://localhost:8080`）。
+全局快捷键，并内置连接到本地运行的 AgentRT 网关（默认 `http://localhost:2027`）。
 Rust 内核通过类型化桥向前端暴露 IPC 命令，前端则将 AgentRT 后端模块
 （kernel、daemons、gateway、OpenLab）映射为分页式图形工作区。
 
@@ -151,7 +151,7 @@ desktop/
 ```
 
 - **`agentrt/`** —— AgentRT 运行时源码树，提供网关 HTTP / WebSocket API，
-  由前端通过 `VITE_AGENTOS_GATEWAY_HOST:PORT`（默认 `http://localhost:8080`）消费。
+  由前端通过 `VITE_AGENTOS_GATEWAY_HOST:PORT`（默认 `http://localhost:2027`）消费。
   `src/services/agentos-sdk.ts` 中的 TypeScript API 客户端实现了该契约。
 - **`sdk/docker`** —— 可选的配套镜像，用于在个人机器上与桌面客户端并行启动网关。
   提供一条 `docker compose up` 命令即可启动后端。
@@ -174,7 +174,7 @@ desktop/
 - [Node.js](https://nodejs.org/) >= 18
 - [Rust](https://www.rust-lang.org/) >= 1.70（Tauri v2 必需）
 - Tauri CLI v2（已在 devDependencies 中通过 `npm i -D @tauri-apps/cli` 提供）
-- 在 `http://localhost:8080` 运行的 AgentRT 网关（可通过 `sdk/docker` 镜像
+- 在 `http://localhost:2027` 运行的 AgentRT 网关（可通过 `sdk/docker` 镜像
   或直接从运行时源码启动）
 
 #### 各平台额外依赖
@@ -197,7 +197,7 @@ cd desktop
 # 2. 安装 JS 依赖
 npm install
 
-# 3. 配置本地网关端点（默认已指向 localhost:8080）
+# 3. 配置本地网关端点（默认已指向 localhost:2027）
 cp .env.example .env
 
 # 4. 开发模式（启动 Vite + Tauri 原生窗口）

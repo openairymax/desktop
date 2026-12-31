@@ -239,7 +239,7 @@ const CognitiveLoop: React.FC = () => {
         {
           phase: 'reflection',
           thought: `think.process 调用失败: ${error instanceof Error ? error.message : String(error)}`,
-          detail: '请确认 gateway 已启动（POST http://localhost:8080/api/）',
+          detail: '请确认 gateway 已启动（POST http://localhost:2027/api/）',
           timestamp: new Date().toISOString(),
         },
       ]);
