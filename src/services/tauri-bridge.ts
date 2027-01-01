@@ -5,7 +5,7 @@
 // ============================================================
 
 import { initSdk, isTauri } from './agentos-sdk';
-import { AGENTOS_GATEWAY_URL } from '../constants/endpoints';
+import { currentGatewayUrl } from '../constants/endpoints';
 import { logger } from '../utils/logger';
 
 let initialized = false;
@@ -38,10 +38,9 @@ export async function initializeTauri(): Promise<void> {
  * 通过 HTTP 连接真实 AgentRT Gateway（JSON-RPC 2.0），Gateway 不可达时抛错。
  */
 function setupGatewayInvoke(): void {
-  const GATEWAY_URL = localStorage.getItem('agentos-endpoint') || AGENTOS_GATEWAY_URL;
-
   initSdk(async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
-    const response = await fetch(`${GATEWAY_URL}/api/`, {
+    const gatewayUrl = currentGatewayUrl();
+    const response = await fetch(`${gatewayUrl}/api/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

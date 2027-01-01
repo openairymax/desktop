@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
 import React from 'react';
 
 vi.mock('framer-motion', () => ({
@@ -24,6 +25,17 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 vi.mock('../../constants/endpoints', () => ({
   AGENTOS_GATEWAY_URL: 'http://localhost:2027',
+  normalizeGatewayUrl: (raw: string) => {
+    const trimmed = raw.trim();
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Invalid gateway URL');
+    }
+    if (!parsed.hostname) {
+      throw new Error('Invalid gateway URL');
+    }
+    return trimmed.replace(/\/+$/, '');
+  },
 }));
 
 vi.mock('lucide-react', () => ({
@@ -117,5 +129,41 @@ describe('Settings', () => {
     render(<Settings />);
     fireEvent.click(screen.getByText('settingsExtended.aboutTab'));
     expect(screen.getByText('settingsExtended.versionInfo')).toBeInTheDocument();
+  });
+
+  it('saves normalized gatewayUrl and updates localStorage', async () => {
+    render(<Settings />);
+    fireEvent.click(screen.getByText('settingsExtended.gatewayTab'));
+    const input = screen.getByLabelText('settingsExtended.gatewayAddress');
+    fireEvent.change(input, { target: { value: 'https://127.0.0.1:2027/' } });
+    fireEvent.click(screen.getByText('settingsExtended.saveSettings'));
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'save_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({ gatewayUrl: 'https://127.0.0.1:2027' }),
+        }),
+      );
+    });
+    expect(localStorage.getItem('agentos-endpoint')).toBe('https://127.0.0.1:2027');
+    const payload = (invoke as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][1] as {
+      settings: Record<string, unknown>;
+    };
+    expect(payload.settings.endpointUrl).toBeUndefined();
+  });
+
+  it('rejects invalid gateway URL without saving', async () => {
+    render(<Settings />);
+    fireEvent.click(screen.getByText('settingsExtended.gatewayTab'));
+    const input = screen.getByLabelText('settingsExtended.gatewayAddress');
+    fireEvent.change(input, { target: { value: 'ftp://127.0.0.1:2027' } });
+    fireEvent.click(screen.getByText('settingsExtended.saveSettings'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Invalid gateway URL/)).toBeInTheDocument();
+    });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(localStorage.getItem('agentos-endpoint')).toBeNull();
   });
 });

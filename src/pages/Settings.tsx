@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
-import { AGENTOS_GATEWAY_URL } from '../constants/endpoints';
+import { AGENTOS_GATEWAY_URL, normalizeGatewayUrl } from '../constants/endpoints';
 
 type TabKey = 'appearance' | 'gateway' | 'data' | 'about';
 
@@ -45,14 +45,23 @@ const Settings: React.FC = () => {
   const handleSave = async () => {
     setSaving(true);
     setError(null);
+    let gatewayUrl: string;
+    try {
+      gatewayUrl = normalizeGatewayUrl(endpointUrl);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+      setSaving(false);
+      return;
+    }
+    setEndpointUrl(gatewayUrl);
     localStorage.setItem('theme', theme);
     localStorage.setItem('i18n-lang', language);
-    localStorage.setItem('agentos-endpoint', endpointUrl);
+    localStorage.setItem('agentos-endpoint', gatewayUrl);
     document.documentElement.classList.remove('dark', 'light');
     document.documentElement.classList.add(theme);
     try {
       await invoke('save_settings', {
-        settings: { language, theme, endpointUrl, autoConnect, notifEnabled, compactMode },
+        settings: { language, theme, gatewayUrl, autoConnect, notifEnabled, compactMode },
       });
       setSaved(true);
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
