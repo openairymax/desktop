@@ -330,6 +330,19 @@ describe('AgentOSClient Service', () => {
       expect(agent.name).toBe('New Agent');
       const body = JSON.parse(mockFetch.mock.calls[0][1].body);
       expect(body.method).toBe('a2a.register_agent');
+      expect(body.params.name).toBe('New Agent');
+      expect(typeof body.params.id).toBe('string');
+      expect(body.params.id.length).toBeGreaterThan(0);
+    });
+
+    it('preserves caller-provided agent id and rejects blank names', async () => {
+      const client = new AgentOSClient();
+      mockFetch.mockResolvedValueOnce(rpcResult({ agent_id: 'agent-fixed' }));
+      await client.agents.spawn(' Worker ', { id: 'agent-fixed' });
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(body.params.id).toBe('agent-fixed');
+      expect(body.params.name).toBe('Worker');
+      await expect(client.agents.spawn('   ')).rejects.toThrow('Agent名称 不能为空');
     });
 
     it('invokes agent via agent.run', async () => {
@@ -477,7 +490,7 @@ describe('AgentOSClient Service', () => {
       });
 
       await expect(client.tasks.submit('Test')).rejects.toThrow(
-        "Gateway method 'sched.dag_submit' error: Method not found",
+        "Gateway method 'sched.dag_submit' error: Method not found (code -32601)",
       );
     });
 

@@ -1498,23 +1498,32 @@ pub async fn register_agent(
 ) -> Result<AgentInfo, String> {
     use crate::backend_client::AgentRegistration;
 
-    // gateway 契约：a2a.register_agent {name?, url?}，
+    // gateway 契约：a2a.register_agent {id, name, url?}，
     // agent_type / description 无对应参数，仅记日志不报错
+    let name = agent_name.trim();
+    if name.is_empty() {
+        return Err("Agent name is required".to_string());
+    }
     if !agent_type.is_empty() {
         log::warn!(
-            "register_agent: agent_type '{}' ignored (a2a.register_agent 契约仅支持 name/url)",
+            "register_agent: agent_type '{}' ignored (a2a.register_agent 契约仅支持 id/name/url)",
             agent_type
         );
     }
     if let Some(desc) = &description {
         log::warn!(
-            "register_agent: description '{}' ignored (a2a.register_agent 契约仅支持 name/url)",
+            "register_agent: description '{}' ignored (a2a.register_agent 契约仅支持 id/name/url)",
             desc
         );
     }
 
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
     let registration = AgentRegistration {
-        name: agent_name.clone(),
+        id: format!("agent-{millis}"),
+        name: name.to_string(),
         url: None,
     };
 
@@ -1631,16 +1640,66 @@ pub async fn load_settings(state: State<'_, AppState>) -> Result<serde_json::Val
 
 // ==================== Agent Lifecycle Commands ====================
 
+fn discover_agent_cards(result: &serde_json::Value) -> Vec<&serde_json::Value> {
+    result
+        .as_array()
+        .or_else(|| result.get("agents").and_then(|v| v.as_array()))
+        .map(|items| items.iter().collect())
+        .unwrap_or_default()
+}
+
+fn find_agent_card<'a>(result: &'a serde_json::Value, id: &str) -> Option<&'a serde_json::Value> {
+    discover_agent_cards(result)
+        .into_iter()
+        .find(|a| a.get("id").and_then(|v| v.as_str()) == Some(id))
+}
+
+fn agent_register_body(
+    card: &serde_json::Value,
+    id: &str,
+    name: &str,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({ "id": id, "name": name });
+    for key in ["url", "description", "version"] {
+        if let Some(s) = card.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            body[key] = serde_json::Value::String(s.to_string());
+        }
+    }
+    for key in ["protocol_version", "capabilities"] {
+        if let Some(n) = card.get(key).and_then(|v| v.as_f64()) {
+            body[key] = serde_json::json!(n);
+        }
+    }
+    if let Some(available) = card.get("available").and_then(|v| v.as_bool()) {
+        body["available"] = serde_json::json!(available);
+    }
+    body
+}
+
 #[tauri::command]
 pub async fn start_agent(
     agent_id: String,
     state: State<'_, AppState>,
 ) -> Result<AgentInfo, String> {
-    // gateway 契约：a2a.register_agent {name?, url?}（白名单无 agent.start，
-    // 以“注册/激活”语义实现启动；agent_id 作为 name 注册）
-    let body = serde_json::json!({
-        "name": agent_id
-    });
+    if agent_id.trim().is_empty() {
+        return Err("agent_id is required".to_string());
+    }
+    let discovered = state
+        .backend
+        .send_jsonrpc("a2a.discover_agents", serde_json::json!({}))
+        .await
+        .map_err(|e| format!("Failed to start agent: {}", e))?;
+    let card = find_agent_card(&discovered, &agent_id)
+        .ok_or_else(|| format!("Agent not found: {}", agent_id))?
+        .clone();
+    let name = card
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(agent_id.as_str())
+        .to_string();
+    let mut body = agent_register_body(&card, &agent_id, &name);
+    body["available"] = serde_json::json!(true);
 
     match state
         .backend
@@ -1652,12 +1711,12 @@ pub async fn start_agent(
                 .get("id")
                 .and_then(|v| v.as_str())
                 .or_else(|| result.get("agent_id").and_then(|v| v.as_str()))
-                .unwrap_or(&agent_id)
+                .unwrap_or(agent_id.as_str())
                 .to_string(),
             name: result
                 .get("name")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Unknown")
+                .unwrap_or(name.as_str())
                 .to_string(),
             r#type: result
                 .get("type")
@@ -1703,22 +1762,39 @@ pub async fn start_agent(
 
 #[tauri::command]
 pub async fn stop_agent(agent_id: String, state: State<'_, AppState>) -> Result<AgentInfo, String> {
-    // gateway 契约：a2a.unregister_agent {}（白名单无 agent.stop，
-    // 以“注销/停止”语义实现停止；契约不接受参数）
-    let body = serde_json::json!({});
+    // gateway 契约：a2a.unregister_agent {agent_id}（白名单无 agent.stop，
+    // 以“注销/停止”语义实现停止）
+    if agent_id.trim().is_empty() {
+        return Err("agent_id is required".to_string());
+    }
+    let discovered = state
+        .backend
+        .send_jsonrpc("a2a.discover_agents", serde_json::json!({}))
+        .await
+        .map_err(|e| format!("Failed to stop agent: {}", e))?;
+    let name = find_agent_card(&discovered, &agent_id)
+        .and_then(|c| c.get("name").and_then(|v| v.as_str()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(agent_id.as_str())
+        .to_string();
+    let body = serde_json::json!({ "agent_id": agent_id });
 
     match state.backend.send_jsonrpc("a2a.unregister_agent", body).await {
-        Ok(result) => Ok(AgentInfo {
+        Ok(result) => {
+            if result.get("unregistered").and_then(|v| v.as_bool()) == Some(false) {
+                return Err(format!("Failed to stop agent: {}", agent_id));
+            }
+            Ok(AgentInfo {
             id: result
                 .get("id")
                 .and_then(|v| v.as_str())
                 .or_else(|| result.get("agent_id").and_then(|v| v.as_str()))
-                .unwrap_or(&agent_id)
+                .unwrap_or(agent_id.as_str())
                 .to_string(),
             name: result
                 .get("name")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Unknown")
+                .unwrap_or(name.as_str())
                 .to_string(),
             r#type: result
                 .get("type")
@@ -1754,7 +1830,8 @@ pub async fn stop_agent(agent_id: String, state: State<'_, AppState>) -> Result<
                 .get("created_at")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
-        }),
+            })
+        }
         Err(e) => {
             log::warn!("Backend unavailable for stop_agent: {}", e);
             Err(format!("Failed to stop agent: {}", e))
@@ -1795,14 +1872,73 @@ pub async fn get_agent_config(
 #[tauri::command]
 pub async fn update_agent_config(
     agent_id: String,
-    _config: serde_json::Value,
+    config: serde_json::Value,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    // gateway 契约：通过 a2a.register_agent {name?, url?} 重新注册以更新 agent
-    // 配置（白名单无 agent.update_config，config 参数契约不支持，已忽略）
-    let body = serde_json::json!({
-        "name": agent_id
-    });
+    // gateway 契约：a2a.register_agent {id, name, ...} 重新注册以更新卡片
+    if agent_id.trim().is_empty() {
+        return Err("agent_id is required".to_string());
+    }
+    let Some(obj) = config.as_object() else {
+        return Err("Agent config must be a JSON object".to_string());
+    };
+    let discovered = state
+        .backend
+        .send_jsonrpc("a2a.discover_agents", serde_json::json!({}))
+        .await
+        .map_err(|e| format!("Gateway unavailable for update_agent_config: {}", e))?;
+    let card = find_agent_card(&discovered, &agent_id)
+        .ok_or_else(|| format!("Agent not found: {}", agent_id))?
+        .clone();
+    let current_name = card
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(agent_id.as_str())
+        .to_string();
+    let mut body = agent_register_body(&card, &agent_id, &current_name);
+    let mut applied = false;
+    for (key, value) in obj {
+        match key.as_str() {
+            "name" => {
+                let Some(name) = value.as_str().filter(|s| !s.is_empty()) else {
+                    return Err("name must be a non-empty string".to_string());
+                };
+                body["name"] = serde_json::Value::String(name.to_string());
+                applied = true;
+            }
+            "url" | "description" | "version" => {
+                let Some(text) = value.as_str() else {
+                    return Err(format!("{} must be a string", key));
+                };
+                body[key.as_str()] = serde_json::Value::String(text.to_string());
+                applied = true;
+            }
+            "protocol_version" | "capabilities" => {
+                let Some(number) = value.as_f64() else {
+                    return Err(format!("{} must be a number", key));
+                };
+                body[key.as_str()] = serde_json::json!(number);
+                applied = true;
+            }
+            "available" => {
+                let Some(flag) = value.as_bool() else {
+                    return Err("available must be a boolean".to_string());
+                };
+                body["available"] = serde_json::json!(flag);
+                applied = true;
+            }
+            other => {
+                log::warn!("update_agent_config: unsupported field '{}' ignored", other);
+            }
+        }
+    }
+    if !applied {
+        return Err(
+            "No supported agent config fields (name/url/description/version/protocol_version/capabilities/available)"
+                .to_string(),
+        );
+    }
 
     match state
         .backend

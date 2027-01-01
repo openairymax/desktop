@@ -86,8 +86,9 @@ async function jsonrpc<T>(
 
     const json = await response.json();
     if (json && typeof json === 'object' && 'error' in json && json.error) {
+      const code = typeof json.error.code === 'number' ? ` (code ${json.error.code})` : '';
       throw new Error(
-        `Gateway method '${method}' error: ${json.error.message || JSON.stringify(json.error)}`,
+        `Gateway method '${method}' error: ${json.error.message || JSON.stringify(json.error)}${code}`,
       );
     }
     // 统一读取 result 字段，不做多层猜测
@@ -1159,15 +1160,18 @@ class AgentService {
   // a2a.register_agent：注册智能体
   async spawn(name: string, agentSpec?: Record<string, unknown>): Promise<AgentInfo> {
     validateRequiredString(name, 'Agent名称');
+    const spec = agentSpec || {};
+    const rawId = typeof spec.id === 'string' ? spec.id.trim() : '';
+    const id = rawId || `agent-${Date.now().toString(36)}`;
     const data = await jsonrpc<Record<string, unknown>>(
       'a2a.register_agent',
-      { name, ...agentSpec },
+      { ...spec, id, name: name.trim() },
       this.config,
     );
     const obj = data || {};
     return {
-      id: getString(obj, 'id') || getString(obj, 'agent_id') || `agent-${Date.now()}`,
-      name: getString(obj, 'name') || name,
+      id: getString(obj, 'id') || getString(obj, 'agent_id') || id,
+      name: getString(obj, 'name') || name.trim(),
       status: getString(obj, 'status') || 'registered',
       metadata: getMap(obj, 'metadata'),
       createdAt: new Date().toISOString(),

@@ -194,15 +194,25 @@ impl BackendClient {
         Ok(Self::parse_agent_list(&result))
     }
 
-    /// 注册 Agent：JSON-RPC a2a.register_agent {name, url}
+    /// 注册 Agent：JSON-RPC a2a.register_agent（id/name 必填，url 可选）
     pub async fn register_agent(&self, config: &AgentRegistration) -> Result<AgentEntry, String> {
-        let params = serde_json::json!({
+        let mut params = serde_json::json!({
+            "id": config.id,
             "name": config.name,
-            "url": config.url,
         });
+        if let Some(url) = config.url.as_deref().filter(|u| !u.is_empty()) {
+            params["url"] = serde_json::Value::String(url.to_string());
+        }
         let result = self.send_jsonrpc("a2a.register_agent", params).await?;
-        Self::parse_agent(&result)
-            .ok_or_else(|| "Failed to parse agent registration response".to_string())
+        let mut entry = Self::parse_agent(&result)
+            .ok_or_else(|| "Failed to parse agent registration response".to_string())?;
+        if result.get("name").and_then(|n| n.as_str()).is_none() {
+            entry.name = config.name.clone();
+        }
+        if entry.status == "unknown" {
+            entry.status = "registered".to_string();
+        }
+        Ok(entry)
     }
 
     /// 提交任务：JSON-RPC sched.dag_submit（原 REST POST /api/v1/tasks）
@@ -543,12 +553,16 @@ impl BackendClient {
     }
 
     fn parse_agent(v: &serde_json::Value) -> Option<AgentEntry> {
+        let id = v
+            .get("id")
+            .or_else(|| v.get("agent_id"))
+            .and_then(|i| i.as_str())?;
         Some(AgentEntry {
-            id: v.get("id")?.as_str()?.to_string(),
+            id: id.to_string(),
             name: v
                 .get("name")
                 .and_then(|n| n.as_str())
-                .unwrap_or_default()
+                .unwrap_or("")
                 .to_string(),
             agent_type: v.get("type").and_then(|t| t.as_str()).map(|s| s.to_string()),
             status: v
@@ -660,8 +674,9 @@ pub struct AgentEntry {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AgentRegistration {
+    pub id: String,
     pub name: String,
-    /// Agent 端点 URL（可选，gateway 契约 a2a.register_agent {name?, url?}）
+    /// Agent 端点 URL（可选，gateway 契约 a2a.register_agent {id, name, url?}）
     pub url: Option<String>,
 }
 
