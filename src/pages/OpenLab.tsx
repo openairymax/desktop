@@ -12,6 +12,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { invoke } from '../utils/tauriCompat';
+import { AgentOSClient } from '../services/agentos.service';
 import { logger } from '../utils/logger';
 
 interface OpenLabApp {
@@ -82,9 +83,10 @@ const OpenLab: React.FC = () => {
     let cancelled = false;
     const loadMarket = async () => {
       try {
+        const client = new AgentOSClient();
         const [agentResult, skillResult] = await Promise.all([
-          invoke('market.search_agents', {}),
-          invoke('market.search_skills', {}),
+          client.market.searchAgents(),
+          client.market.searchSkills(),
         ]);
         if (cancelled) return;
         const marketApps = [

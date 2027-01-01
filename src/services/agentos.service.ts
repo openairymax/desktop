@@ -1227,6 +1227,22 @@ class AgentService {
   }
 }
 
+// ==================== MarketService（market.*） ====================
+
+class MarketService {
+  constructor(private config: ServiceConfig) {}
+
+  // market.search_agents：从 gateway 应用市场检索原始结果
+  async searchAgents(): Promise<unknown> {
+    return jsonrpc<unknown>('market.search_agents', {}, this.config);
+  }
+
+  // market.search_skills：从 gateway 技能市场检索原始结果
+  async searchSkills(): Promise<unknown> {
+    return jsonrpc<unknown>('market.search_skills', {}, this.config);
+  }
+}
+
 // ==================== AgentOSClient ====================
 
 export class AgentOSClient {
@@ -1236,6 +1252,7 @@ export class AgentOSClient {
   sessions: SessionService;
   skills: SkillService;
   agents: AgentService;
+  market: MarketService;
 
   constructor(config?: Partial<ServiceConfig>) {
     this.config = { ...defaultConfig(), ...config };
@@ -1244,6 +1261,7 @@ export class AgentOSClient {
     this.sessions = new SessionService(this.config);
     this.skills = new SkillService(this.config);
     this.agents = new AgentService(this.config);
+    this.market = new MarketService(this.config);
   }
 
   updateConfig(config: Partial<ServiceConfig>) {
@@ -1255,6 +1273,7 @@ export class AgentOSClient {
     this.sessions = new SessionService(this.config);
     this.skills = new SkillService(this.config);
     this.agents = new AgentService(this.config);
+    this.market = new MarketService(this.config);
   }
 
   // info.health：健康检查

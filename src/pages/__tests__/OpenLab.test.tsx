@@ -47,12 +47,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 // OpenLab 数据来自 AgentRT Gateway 市场（market.search_agents / market.search_skills），
-// 测试中 mock tauriCompat 的 invoke 返回真实市场数据结构。
-// 注意：测试文件位于 src/pages/__tests__/，到 src/utils/ 需上溯两级。
-vi.mock('../../utils/tauriCompat', () => ({
-  invoke: vi.fn(async (cmd: string) => {
-    if (cmd === 'market.search_agents') {
-      return {
+// 由 AgentOSClient.market 通过 JSON-RPC 调用；Tauri invoke 仅保留 call_tool。
+vi.mock('../../services/agentos.service', () => ({
+  AgentOSClient: class {
+    market = {
+      searchAgents: vi.fn(async () => ({
         agents: [
           {
             id: 'doc-gen',
@@ -91,11 +90,15 @@ vi.mock('../../utils/tauriCompat', () => ({
             last_updated: '2026-01-01',
           },
         ],
-      };
-    }
-    if (cmd === 'market.search_skills') {
-      return { skills: [] };
-    }
+      })),
+      searchSkills: vi.fn(async () => ({ skills: [] })),
+    };
+  },
+}));
+
+// 注意：测试文件位于 src/pages/__tests__/，到 src/utils/ 需上溯两级。
+vi.mock('../../utils/tauriCompat', () => ({
+  invoke: vi.fn(async (cmd: string) => {
     if (cmd === 'call_tool') {
       return undefined;
     }
