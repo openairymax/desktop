@@ -3,6 +3,7 @@ mod cli;
 mod commands;
 mod llm_client;
 mod protocol_commands;
+mod secret_util;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};

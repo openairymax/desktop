@@ -15,6 +15,7 @@ import {
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { AGENTOS_GATEWAY_URL, normalizeGatewayUrl } from '../constants/endpoints';
+import { exportSafeValue } from '../utils/secret';
 
 type TabKey = 'appearance' | 'gateway' | 'data' | 'about';
 
@@ -79,7 +80,8 @@ const Settings: React.FC = () => {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (key?.startsWith('agentos-')) {
-        data[key] = localStorage.getItem(key);
+        const safe = exportSafeValue(key, localStorage.getItem(key));
+        if (safe !== null) data[key] = safe;
       }
     }
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -498,6 +500,9 @@ const Settings: React.FC = () => {
                 <Trash2 size={16} /> {t('settingsExtended.clearAllData')}
               </button>
             </div>
+            <p style={{ margin: '12px 0 0 0', fontSize: '12px', color: 'var(--text-muted)' }}>
+              {t('settingsExtended.exportRedactsSecrets')}
+            </p>
             <div
               style={{
                 marginTop: '16px',

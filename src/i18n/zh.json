@@ -890,6 +890,7 @@
     "offlineModeHint": "离线模式下桌面端将使用本地存储运行所有功能，连接网关后可解锁完整的多智能体协作能力。",
     "dataManagementTitle": "数据管理",
     "exportAllData": "导出所有数据（JSON 备份）",
+    "exportRedactsSecrets": "导出备份已剥离 API Key、令牌、密码与凭据字段。",
     "clearAllData": "清除所有本地数据",
     "clearDataWarning": "清除数据操作不可撤销，建议在清除前先导出备份。",
     "clearDataConfirm": "确定要清除所有本地数据吗？这将删除所有配置、智能体、任务等数据。",

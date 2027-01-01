@@ -890,6 +890,7 @@
     "offlineModeHint": "In offline mode, the desktop client uses local storage for all features. Connect to gateway to unlock full multi-agent collaboration capabilities.",
     "dataManagementTitle": "Data Management",
     "exportAllData": "Export All Data (JSON Backup)",
+    "exportRedactsSecrets": "API keys, tokens, passwords and credentials are removed from exported backups.",
     "clearAllData": "Clear All Local Data",
     "clearDataWarning": "Data clearing is irreversible. It's recommended to export a backup before clearing.",
     "clearDataConfirm": "Are you sure you want to clear all local data? This will delete all configurations, agents, tasks, etc.",

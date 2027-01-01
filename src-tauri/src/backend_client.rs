@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+use crate::secret_util::{is_secret_key, mask_secret, strip_secrets};
+
 #[derive(Debug, Clone)]
 pub struct BackendConfig {
     pub gateway_url: String,
@@ -41,8 +43,10 @@ fn write_settings(settings: &HashMap<String, String>) -> Result<(), String> {
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
     }
+    let mut safe = settings.clone();
+    strip_secrets(&mut safe);
     let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_vec_pretty(settings)
+    let body = serde_json::to_vec_pretty(&safe)
         .map_err(|e| format!("Failed to encode settings: {}", e))?;
     {
         use std::io::Write;
@@ -89,7 +93,7 @@ pub struct BackendClient {
 
 impl BackendClient {
     pub fn new(config: BackendConfig) -> Self {
-        let persisted = read_settings();
+        let mut persisted = read_settings();
         let mut cfg = config;
         if let Some(url) = persisted.get("gatewayUrl") {
             if !url.trim().is_empty() {
@@ -101,12 +105,16 @@ impl BackendClient {
                 cfg.timeout_seconds = t;
             }
         }
-        if let Some(key) = persisted.get("apiKey") {
+        let legacy_key = persisted.remove("apiKey");
+        if let Some(key) = legacy_key.as_deref() {
             cfg.api_key = if key.trim().is_empty() {
                 None
             } else {
                 Some(key.trim().to_string())
             };
+        }
+        if legacy_key.is_some() {
+            let _ = write_settings(&persisted);
         }
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(cfg.timeout_seconds))
@@ -268,6 +276,17 @@ impl BackendClient {
                 source: Some("runtime".to_string()),
             });
         }
+        if key == "apiKey" {
+            let cfg = self.config.read().await;
+            let masked = mask_secret(cfg.api_key.as_deref().unwrap_or(""));
+            return Ok(ConfigEntry {
+                key: key.to_string(),
+                value: masked,
+                namespace: None,
+                version: None,
+                source: Some("runtime".to_string()),
+            });
+        }
         let store = self.local_config.read().await;
         match store.get(key) {
             Some(value) => Ok(ConfigEntry {
@@ -281,9 +300,9 @@ impl BackendClient {
         }
     }
 
-    /// 写入配置：gateway 白名单无通用配置方法，改为客户端本地内存存储
+    /// 写入配置：非敏感项进入本地配置，密钥仅驻留运行期内存不落盘。
     pub async fn set_config(&self, key: &str, value: &str) -> Result<ConfigEntry, String> {
-        {
+        if !is_secret_key(key) {
             let mut store = self.local_config.write().await;
             store.insert(key.to_string(), value.to_string());
             write_settings(&store)?;
@@ -313,7 +332,11 @@ impl BackendClient {
         }
         Ok(ConfigEntry {
             key: key.to_string(),
-            value: value.to_string(),
+            value: if is_secret_key(key) {
+                mask_secret(value)
+            } else {
+                value.to_string()
+            },
             namespace: None,
             version: None,
             source: Some("local".to_string()),
