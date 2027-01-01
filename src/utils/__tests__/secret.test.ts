@@ -37,5 +37,7 @@ describe('export redaction', () => {
       'http://127.0.0.1:2027',
     );
     expect(redactSecrets({ password: 'x', keep: 1 })).toEqual({ keep: 1 });
+    expect(redactSecrets({ key: 'API_TOKEN', value: 'x' })).toBeUndefined();
+    expect(redactSecrets({ env: { key: 'API_TOKEN', value: 'x' }, keep: 1 })).toEqual({ keep: 1 });
   });
 });

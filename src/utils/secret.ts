@@ -12,14 +12,17 @@ export function isSecretKey(key: string): boolean {
 }
 
 export function redactSecrets(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactSecrets);
+  if (Array.isArray(value)) {
+    return value.map(redactSecrets).filter((item) => item !== undefined);
+  }
   if (value && typeof value === 'object') {
     const src = value as Record<string, unknown>;
-    const secretPair = typeof src.key === 'string' && isSecretKey(src.key);
+    if (typeof src.key === 'string' && isSecretKey(src.key)) return undefined;
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(src)) {
-      if (isSecretKey(key) || (secretPair && key === 'value')) continue;
-      out[key] = redactSecrets(item);
+      if (isSecretKey(key)) continue;
+      const clean = redactSecrets(item);
+      if (clean !== undefined) out[key] = clean;
     }
     return out;
   }
@@ -29,7 +32,8 @@ export function redactSecrets(value: unknown): unknown {
 export function exportSafeValue(key: string, raw: string | null): string | null {
   if (raw === null || isSecretKey(key)) return null;
   try {
-    return JSON.stringify(redactSecrets(JSON.parse(raw)));
+    const clean = redactSecrets(JSON.parse(raw));
+    return clean === undefined ? null : JSON.stringify(clean);
   } catch {
     return raw;
   }
