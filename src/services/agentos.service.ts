@@ -426,6 +426,46 @@ function parseMemory(data: Record<string, unknown>): Memory {
   };
 }
 
+function parseMemMeta(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+  return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+}
+
+function memTimestamp(raw: unknown): string {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return new Date(raw * 1000).toISOString();
+  }
+  return parseTime(raw);
+}
+
+function parseMemRecord(data: Record<string, unknown>, forcedId?: string): Memory {
+  const metadata = parseMemMeta(data['metadata']);
+  const created = memTimestamp(data['created_at'] ?? data['createdAt']);
+  const score = typeof data['score'] === 'number' ? data['score'] : undefined;
+  return {
+    id: forcedId || getString(data, 'record_id') || getString(data, 'id'),
+    content: getString(data, 'data') || getString(data, 'content'),
+    layer: mapMemoryLayer(metadata['layer'] ?? metadata['layer_level']),
+    score,
+    metadata,
+    createdAt: created,
+    updatedAt: memTimestamp(data['updated_at'] ?? data['updatedAt'] ?? created),
+  };
+}
+
+function requireMemId(data: Record<string, unknown>): string {
+  const id = getString(data, 'record_id');
+  if (!id) throw new Error('mem.write 响应缺少 record_id');
+  return id;
+}
+
 function parseSession(data: Record<string, unknown>): Session {
   return {
     id: getString(data, 'id') || getString(data, 'session_id'),
@@ -615,32 +655,19 @@ class TaskService {
 class MemoryService {
   constructor(private config: ServiceConfig) {}
 
-  // mem.write：写入记忆（metadata 携带 layer 等分层信息）
   private async writeRaw(
     content: string,
     metadata?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     validateRequiredString(content, '记忆内容');
-    const params: Record<string, unknown> = { content };
+    const params: Record<string, unknown> = { data: content };
     if (metadata && Object.keys(metadata).length > 0) params.metadata = metadata;
     const data = await jsonrpc<Record<string, unknown>>('mem.write', params, this.config);
     return data || {};
   }
 
   async write(content: string, layer: MemoryLayer): Promise<Memory> {
-    const data = await this.writeRaw(content, { layer });
-    return {
-      id:
-        getString(data, 'id') ||
-        getString(data, 'memory_id') ||
-        getString(data, 'record_id') ||
-        `mem-${Date.now()}`,
-      content,
-      layer,
-      metadata: getMap(data, 'metadata'),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
+    return this.writeWithOptions(content, layer);
   }
 
   async writeWithOptions(
@@ -648,69 +675,91 @@ class MemoryService {
     layer: MemoryLayer,
     metadata?: Record<string, unknown>,
   ): Promise<Memory> {
-    const data = await this.writeRaw(content, { layer, ...metadata });
+    const meta = { layer, ...(metadata || {}) };
+    const data = await this.writeRaw(content, meta);
+    const now = new Date().toISOString();
     return {
-      id:
-        getString(data, 'id') ||
-        getString(data, 'memory_id') ||
-        getString(data, 'record_id') ||
-        `mem-${Date.now()}`,
+      id: requireMemId(data),
       content,
       layer,
-      metadata,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      metadata: meta,
+      createdAt: now,
+      updatedAt: now,
     };
   }
 
-  // mem.get：按 id 获取记忆
   async get(memoryId: string): Promise<Memory> {
     validateRequiredString(memoryId, '记忆ID');
-    const data = await jsonrpc<Record<string, unknown>>('mem.get', { id: memoryId }, this.config);
-    return parseMemory(data || {});
-  }
-
-  // mem.search：语义搜索记忆
-  async search(query: string, topK = 10): Promise<MemorySearchResult> {
-    const data = await jsonrpc<unknown>(
-      'mem.search',
-      { query, top_k: topK },
+    const data = await jsonrpc<Record<string, unknown>>(
+      'mem.get',
+      { record_id: memoryId },
       this.config,
     );
-    const memories = toObjectArray(data).map(parseMemory);
-    const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
-    const total = getInt64(obj, 'total') || memories.length;
-    return { memories, total, query, topK };
+    const row = data || {};
+    if (typeof row['data'] !== 'string') throw new Error('mem.get 响应缺少 data');
+    return parseMemRecord(row, memoryId);
   }
 
-  // mem.search + 前端按 layer 过滤（gateway 无 layer 查询参数）
+  async search(query: string, topK = 10): Promise<MemorySearchResult> {
+    const data = await jsonrpc<Record<string, unknown>>(
+      'mem.search',
+      { query, limit: topK },
+      this.config,
+    );
+    const results = (data || {})['results'];
+    if (!Array.isArray(results)) throw new Error('mem.search 响应缺少 results 数组');
+    const memories: Memory[] = [];
+    for (const hit of results) {
+      const row = hit && typeof hit === 'object' ? (hit as Record<string, unknown>) : {};
+      const id = getString(row, 'record_id');
+      if (!id) throw new Error('mem.search 结果缺少 record_id');
+      const detail = await jsonrpc<Record<string, unknown>>(
+        'mem.get',
+        { record_id: id },
+        this.config,
+      );
+      if (!detail || typeof detail['data'] !== 'string') {
+        throw new Error(`mem.get ${id} 响应缺少 data`);
+      }
+      memories.push(parseMemRecord({ ...detail, score: row['score'] }, id));
+    }
+    return { memories, total: memories.length, query, topK };
+  }
+
   async searchByLayer(query: string, layer: MemoryLayer, topK = 10): Promise<MemorySearchResult> {
     const result = await this.search(query, topK);
-    return {
-      ...result,
-      memories: result.memories.filter((m) => m.layer === layer),
-    };
+    return { ...result, memories: result.memories.filter((m) => m.layer === layer) };
   }
 
-  // gateway 未提供 mem.update，退化为重新写入（metadata 标记原记忆 id）
   async update(memoryId: string, content: string): Promise<Memory> {
     validateRequiredString(memoryId, '记忆ID');
     validateRequiredString(content, '记忆内容');
     const data = await this.writeRaw(content, { memory_id: memoryId, updated: true });
-    return parseMemory({ ...data, id: getString(data, 'id') || memoryId });
+    return parseMemRecord({ ...data, data: content });
   }
 
-  // mem.delete：按 id 删除记忆
   async delete(memoryId: string): Promise<void> {
     validateRequiredString(memoryId, '记忆ID');
-    await jsonrpc('mem.delete', { id: memoryId }, this.config);
+    const data = await jsonrpc<Record<string, unknown>>(
+      'mem.delete',
+      { record_id: memoryId },
+      this.config,
+    );
+    if (!data || data['deleted'] !== true) throw new Error(`mem.delete 未确认删除: ${memoryId}`);
   }
 
-  // gateway 未提供 mem.list，列表通过空查询召回（top_k=50）
   async list(opts?: ListOptions): Promise<Memory[]> {
-    void opts;
-    const result = await this.search('', 50);
-    return result.memories;
+    const limit = Math.min(opts?.pagination?.pageSize ?? 50, 1000);
+    const data = await jsonrpc<Record<string, unknown>>('mem.recent', { limit }, this.config);
+    const records = (data || {})['records'];
+    if (!Array.isArray(records)) throw new Error('mem.recent 响应缺少 records 数组');
+    return records.map((item) => {
+      const row = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+      if (!getString(row, 'record_id') || typeof row['data'] !== 'string') {
+        throw new Error('mem.recent 记录缺少 record_id 或 data');
+      }
+      return parseMemRecord(row);
+    });
   }
 
   async listByLayer(layer: MemoryLayer, opts?: ListOptions): Promise<Memory[]> {
@@ -718,13 +767,11 @@ class MemoryService {
     return result.filter((m) => m.layer === layer);
   }
 
-  // mem.count：记忆总数
   async count(): Promise<number> {
     const data = await jsonrpc<Record<string, unknown>>('mem.count', {}, this.config);
     return getInt64(data || {}, 'count') || getInt64(data || {}, 'total') || 0;
   }
 
-  // gateway 未提供清空方法，退化为空查询后逐条删除
   async clear(): Promise<void> {
     const memories = await this.list();
     for (const memory of memories) {
@@ -740,9 +787,8 @@ class MemoryService {
     return memories;
   }
 
-  // gateway 未提供记忆进化方法（契约白名单无 mem.evolve），明确报错而非伪造
   async evolve(): Promise<void> {
-    throw new Error('Gateway 未提供 mem.evolve 方法，记忆进化暂不可用');
+    throw new Error('GUI 未启用 mem.evolve，记忆进化请在记忆管线中执行');
   }
 
   async getStats(): Promise<Record<string, number>> {
@@ -800,7 +846,7 @@ class SessionService {
       await jsonrpc(
         'mem.write',
         {
-          content: `会话创建: ${userId}`,
+          data: `会话创建: ${userId}`,
           metadata: { session_id: session.id, user_id: userId, type: 'session', ...metadata },
         },
         this.config,
@@ -869,22 +915,25 @@ class SessionService {
     void opts;
     const local = loadLocalSessions();
     try {
-      const data = await jsonrpc<unknown>(
-        'mem.search',
-        { query: '', top_k: 100 },
+      const data = await jsonrpc<Record<string, unknown>>(
+        'mem.recent',
+        { limit: 100 },
         this.config,
       );
-      const memories = toObjectArray(data);
+      const records = (data || {})['records'];
+      const memories = Array.isArray(records) ? records : [];
       const sessions = [...local];
-      for (const memory of memories) {
-        const metadata = getMap(memory, 'metadata') || {};
+      for (const item of memories) {
+        const memory = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+        const metadata = parseMemMeta(memory['metadata']);
         const sessionId = getString(metadata, 'session_id');
         if (!sessionId) continue;
+        const at = memTimestamp(memory['created_at'] ?? memory['createdAt']);
         const existing = sessions.find((s) => s.id === sessionId);
         if (existing) {
           const messages = getInt64(existing.context || {}, 'messages') + 1;
           existing.context = { ...(existing.context || {}), messages };
-          existing.lastActivity = parseTime(memory['created_at'] || memory['createdAt']);
+          existing.lastActivity = at;
         } else {
           sessions.push({
             id: sessionId,
@@ -892,8 +941,8 @@ class SessionService {
             status: SessionStatus.ACTIVE,
             context: { messages: 1 },
             metadata,
-            createdAt: parseTime(memory['created_at'] || memory['createdAt']),
-            lastActivity: parseTime(memory['created_at'] || memory['createdAt']),
+            createdAt: at,
+            lastActivity: at,
           });
         }
       }
@@ -990,20 +1039,20 @@ class SkillService {
     return parseSkill(data || {}, skillId);
   }
 
-  // plugin.execute：执行插件
+  // plugin.execute：tool_d 契约参数为 name + input(JSON 字符串)，响应必带 output
   async execute(skillId: string, parameters?: Record<string, unknown>): Promise<SkillResult> {
     validateRequiredString(skillId, '技能ID');
+    const input = JSON.stringify(parameters || {});
     const data = await jsonrpc<Record<string, unknown>>(
       'plugin.execute',
-      { name: skillId, params: parameters || {} },
+      { name: skillId, input },
       this.config,
     );
     const obj = data || {};
-    return {
-      success: obj['success'] === true || obj['success'] === undefined,
-      output: (obj['output'] ?? obj['result'] ?? obj['data']) as SkillResult['output'],
-      error: getString(obj, 'error') || (obj['success'] === false ? 'Plugin execution failed' : undefined),
-    };
+    if (typeof obj['output'] !== 'string') {
+      throw new Error('plugin.execute 响应缺少 output');
+    }
+    return { success: true, output: obj['output'], error: undefined };
   }
 
   // plugin.execute + session 上下文（gateway 契约无 session 参数，仅传 params）
@@ -1021,11 +1070,31 @@ class SkillService {
     await jsonrpc('plugin.unload', { name: skillId }, this.config);
   }
 
-  // plugin.list：插件列表
+  // plugin.list：tool_d 返回 {plugins:[名称或元数据对象],total}
   async list(opts?: ListOptions): Promise<Skill[]> {
     void opts;
     const data = await jsonrpc<unknown>('plugin.list', {}, this.config);
-    return toObjectArray(data).map((item) => parseSkill(item));
+    const obj = data && typeof data === 'object' && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : {};
+    const plugins = obj['plugins'];
+    if (!Array.isArray(plugins)) throw new Error('plugin.list 响应缺少 plugins 数组');
+    return plugins.map((item) => {
+      if (typeof item === 'string' && item) return this.fromPluginName(item);
+      if (item && typeof item === 'object') return parseSkill(item as Record<string, unknown>);
+      throw new Error('plugin.list plugins 条目格式非法');
+    });
+  }
+
+  private fromPluginName(name: string): Skill {
+    return {
+      id: name,
+      name,
+      version: '1.0.0',
+      description: '',
+      status: SkillStatus.ACTIVE,
+      createdAt: new Date().toISOString(),
+    };
   }
 
   async listLoaded(): Promise<Skill[]> {

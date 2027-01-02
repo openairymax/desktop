@@ -151,9 +151,9 @@ describe('AgentOSClient Service', () => {
   });
 
   describe('MemoryService', () => {
-    it('writes memory via mem.write', async () => {
+    it('writes memory via mem.write with data and record_id', async () => {
       const client = new AgentOSClient();
-      mockFetch.mockResolvedValueOnce(rpcResult({ id: 'mem-1', content: 'Test memory' }));
+      mockFetch.mockResolvedValueOnce(rpcResult({ record_id: 'mem-1' }));
 
       const memory = await client.memories.write('Test memory', MemoryLayer.L2);
 
@@ -162,41 +162,83 @@ describe('AgentOSClient Service', () => {
       expect(memory.layer).toBe(MemoryLayer.L2);
       const body = JSON.parse(mockFetch.mock.calls[0][1].body);
       expect(body.method).toBe('mem.write');
-      expect(body.params.content).toBe('Test memory');
+      expect(body.params.data).toBe('Test memory');
+      expect(body.params.content).toBeUndefined();
+      expect(body.params.metadata.layer).toBe('L2');
     });
 
-    it('searches memories via mem.search', async () => {
+    it('rejects mem.write response without record_id', async () => {
       const client = new AgentOSClient();
-      mockFetch.mockResolvedValueOnce(
-        rpcResult({
-          memories: [
-            { id: 'm1', content: 'Memory about AI', layer: 'L1', score: 0.95 },
-            { id: 'm2', content: 'Another memory', layer: 'L2', score: 0.85 },
-          ],
-          total: 2,
-        }),
-      );
+      mockFetch.mockResolvedValueOnce(rpcResult({ id: 'old-shape' }));
+
+      await expect(client.memories.write('Test', MemoryLayer.L1)).rejects.toThrow('record_id');
+    });
+
+    it('searches via mem.search then hydrates each mem.get record', async () => {
+      const client = new AgentOSClient();
+      mockFetch
+        .mockResolvedValueOnce(
+          rpcResult({ results: [{ record_id: 'm1', score: 0.95 }, { record_id: 'm2', score: 0.85 }] }),
+        )
+        .mockResolvedValueOnce(rpcResult({ data: 'Memory about AI', metadata: '{"layer":"L1"}' }))
+        .mockResolvedValueOnce(rpcResult({ data: 'Another memory', metadata: '{"layer":"L2"}' }));
 
       const result = await client.memories.search('AI', 10);
 
       expect(result.memories).toHaveLength(2);
+      expect(result.memories[0].content).toBe('Memory about AI');
+      expect(result.memories[0].score).toBe(0.95);
+      expect(result.memories[1].layer).toBe(MemoryLayer.L2);
       expect(result.total).toBe(2);
       expect(result.query).toBe('AI');
       expect(result.topK).toBe(10);
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
-      expect(body.method).toBe('mem.search');
-      expect(body.params.top_k).toBe(10);
+      const searchBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(searchBody.method).toBe('mem.search');
+      expect(searchBody.params.limit).toBe(10);
+      expect(searchBody.params.top_k).toBeUndefined();
+      const getBody = JSON.parse(mockFetch.mock.calls[1][1].body);
+      expect(getBody.method).toBe('mem.get');
+      expect(getBody.params.record_id).toBe('m1');
     });
 
-    it('deletes memory via mem.delete', async () => {
+    it('lists memories via mem.recent records', async () => {
       const client = new AgentOSClient();
-      mockFetch.mockResolvedValueOnce(rpcResult({}));
+      mockFetch.mockResolvedValueOnce(
+        rpcResult({
+          records: [
+            { record_id: 'm1', created_at: 1700000000, data: 'First', metadata: '{"layer":"L3"}' },
+          ],
+          total: 1,
+        }),
+      );
+
+      const rows = await client.memories.list();
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0].id).toBe('m1');
+      expect(rows[0].layer).toBe(MemoryLayer.L3);
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(body.method).toBe('mem.recent');
+      expect(typeof body.params.limit).toBe('number');
+    });
+
+    it('deletes memory via mem.delete with record_id', async () => {
+      const client = new AgentOSClient();
+      mockFetch.mockResolvedValueOnce(rpcResult({ deleted: true }));
 
       await client.memories.delete('mem-delete');
 
       const body = JSON.parse(mockFetch.mock.calls[0][1].body);
       expect(body.method).toBe('mem.delete');
-      expect(body.params.id).toBe('mem-delete');
+      expect(body.params.record_id).toBe('mem-delete');
+      expect(body.params.id).toBeUndefined();
+    });
+
+    it('rejects unconfirmed mem.delete response', async () => {
+      const client = new AgentOSClient();
+      mockFetch.mockResolvedValueOnce(rpcResult({}));
+
+      await expect(client.memories.delete('mem-delete')).rejects.toThrow('未确认删除');
     });
 
     it('throws error for empty memory content', async () => {
@@ -209,7 +251,7 @@ describe('AgentOSClient Service', () => {
   describe('SessionService', () => {
     it('creates session locally and writes session memory via mem.write', async () => {
       const client = new AgentOSClient();
-      mockFetch.mockResolvedValueOnce(rpcResult({ id: 'session-record' }));
+      mockFetch.mockResolvedValueOnce(rpcResult({ record_id: 'session-record' }));
 
       const session = await client.sessions.create('user-123');
 
@@ -218,21 +260,22 @@ describe('AgentOSClient Service', () => {
       expect(session.status).toBe(SessionStatus.ACTIVE);
       const body = JSON.parse(mockFetch.mock.calls[0][1].body);
       expect(body.method).toBe('mem.write');
+      expect(body.params.data).toContain('会话创建');
       expect(body.params.metadata.session_id).toBe(session.id);
     });
 
     it('lists sessions from localStorage', async () => {
       const client = new AgentOSClient();
-      // create 写 mem.write（第 0 次调用），list 调 mem.search（第 1 次调用），各 mock 一次
-      mockFetch.mockResolvedValueOnce(rpcResult({ id: 'session-record' }));
-      mockFetch.mockResolvedValueOnce(rpcResult({ memories: [] }));
+      // create 写 mem.write（第 0 次调用），list 调 mem.recent（第 1 次调用），各 mock 一次
+      mockFetch.mockResolvedValueOnce(rpcResult({ record_id: 'session-record' }));
+      mockFetch.mockResolvedValueOnce(rpcResult({ records: [] }));
       await client.sessions.create('u1');
 
       const sessions = await client.sessions.list();
 
       expect(sessions.length).toBeGreaterThanOrEqual(1);
       const body = JSON.parse(mockFetch.mock.calls[1][1].body);
-      expect(body.method).toBe('mem.search');
+      expect(body.method).toBe('mem.recent');
     });
 
     it('closes session locally', async () => {
@@ -263,17 +306,48 @@ describe('AgentOSClient Service', () => {
       expect(body.params.name).toBe('skill-1');
     });
 
-    it('executes skill via plugin.execute and returns result', async () => {
+    it('executes skill via plugin.execute with name and input string', async () => {
       const client = new AgentOSClient();
-      mockFetch.mockResolvedValueOnce(rpcResult({ success: true, output: { result: 'done' } }));
+      mockFetch.mockResolvedValueOnce(rpcResult({ output: 'done' }));
 
       const result = await client.skills.execute('skill-exec', { param: 'value' });
 
       expect(result.success).toBe(true);
-      expect(result.output).toEqual({ result: 'done' });
+      expect(result.output).toBe('done');
       const body = JSON.parse(mockFetch.mock.calls[0][1].body);
       expect(body.method).toBe('plugin.execute');
-      expect(body.params.params).toEqual({ param: 'value' });
+      expect(body.params.name).toBe('skill-exec');
+      expect(JSON.parse(body.params.input)).toEqual({ param: 'value' });
+      expect(body.params.params).toBeUndefined();
+    });
+
+    it('rejects plugin.execute without output string', async () => {
+      const client = new AgentOSClient();
+      mockFetch.mockResolvedValueOnce(rpcResult({ success: true }));
+
+      await expect(client.skills.execute('skill-exec', {})).rejects.toThrow('output');
+    });
+
+    it('lists skills from plugin.list object plugins field', async () => {
+      const client = new AgentOSClient();
+      mockFetch.mockResolvedValueOnce(
+        rpcResult({ plugins: ['file_read', { name: 'shell', description: 'run' }], total: 2 }),
+      );
+
+      const skills = await client.skills.list();
+
+      expect(skills).toHaveLength(2);
+      expect(skills[0].name).toBe('file_read');
+      expect(skills[1].description).toBe('run');
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(body.method).toBe('plugin.list');
+    });
+
+    it('rejects plugin.list without plugins array', async () => {
+      const client = new AgentOSClient();
+      mockFetch.mockResolvedValueOnce(rpcResult([]));
+
+      await expect(client.skills.list()).rejects.toThrow('plugins');
     });
 
     it('registers new skill (falls back to plugin.load)', async () => {

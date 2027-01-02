@@ -2,6 +2,8 @@ mod backend_client;
 mod cli;
 mod commands;
 mod llm_client;
+mod memory_contract;
+mod plugin_contract;
 mod protocol_commands;
 mod secret_util;
 

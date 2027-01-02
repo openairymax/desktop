@@ -964,75 +964,11 @@ pub async fn delete_llm_provider(
 
 // ==================== Memory System Commands ====================
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct MemoryEntry {
-    pub id: String,
-    #[serde(rename = "type")]
-    pub memory_type: String,
-    pub content: String,
-    pub source: Option<String>,
-    pub metadata: Option<serde_json::Value>,
-    pub tokens: u32,
-    pub created_at: String,
-}
-
-/// 解析 gateway mem.* 返回的记忆条目列表（容错：兼容 entries/memories/results 等字段）
-fn parse_memory_entries(result: &serde_json::Value) -> Vec<MemoryEntry> {
-    let items = result
-        .as_array()
-        .or_else(|| result.get("entries").and_then(|v| v.as_array()))
-        .or_else(|| result.get("memories").and_then(|v| v.as_array()))
-        .or_else(|| result.get("results").and_then(|v| v.as_array()))
-        .cloned()
-        .unwrap_or_default();
-    items
-        .iter()
-        .filter_map(|item| {
-            let id = item
-                .get("id")
-                .and_then(|v| v.as_str())
-                .or_else(|| item.get("memory_id").and_then(|v| v.as_str()))?
-                .to_string();
-            let content = item
-                .get("content")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let memory_type = item
-                .get("type")
-                .and_then(|v| v.as_str())
-                .or_else(|| {
-                    item.get("metadata")
-                        .and_then(|m| m.get("type"))
-                        .and_then(|v| v.as_str())
-                })
-                .unwrap_or("general")
-                .to_string();
-            Some(MemoryEntry {
-                id,
-                memory_type,
-                content,
-                source: item
-                    .get("source")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| {
-                        item.get("metadata")
-                            .and_then(|m| m.get("source"))
-                            .and_then(|v| v.as_str())
-                    })
-                    .map(|s| s.to_string()),
-                metadata: item.get("metadata").cloned(),
-                tokens: item.get("tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                created_at: item
-                    .get("created_at")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
-            })
-        })
-        .collect()
-}
+pub use crate::memory_contract::MemoryEntry;
+use crate::memory_contract::{
+    delete_params, get_params, parse_get, parse_recent, parse_search_hits, parse_write_id,
+    recent_params, search_params, write_params,
+};
 
 #[tauri::command]
 pub async fn memory_store(
@@ -1042,8 +978,7 @@ pub async fn memory_store(
     metadata: Option<serde_json::Value>,
     state: State<'_, AppState>,
 ) -> Result<MemoryEntry, String> {
-    // gateway 契约：mem.write {content, metadata?}，type/source 并入 metadata
-    let mut meta = metadata.clone().unwrap_or_else(|| serde_json::json!({}));
+    let mut meta = metadata.unwrap_or_else(|| serde_json::json!({}));
     if let Some(obj) = meta.as_object_mut() {
         obj.insert("type".to_string(), serde_json::Value::String(memory_type.clone()));
         if let Some(src) = &source {
@@ -1051,39 +986,24 @@ pub async fn memory_store(
         }
     }
 
-    let body = serde_json::json!({
-        "content": content,
-        "metadata": meta
-    });
-
+    let body = write_params(&content, &meta);
     match state.backend.send_jsonrpc("mem.write", body).await {
         Ok(result) => {
-            let id = result
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("mem-unknown")
-                .to_string();
-            log::info!("Memory stored via gateway: type={}, id={}", memory_type, id);
+            let id = parse_write_id(&result)?;
+            log::info!("Memory stored via mem.write: type={}, id={}", memory_type, id);
             Ok(MemoryEntry {
                 id,
                 memory_type,
+                tokens: (content.chars().count() as f32 / 4.0).ceil() as u32,
                 content,
                 source,
-                metadata,
-                tokens: ((content.len() as f32) / 4.0).ceil() as u32,
-                created_at: result
-                    .get("created_at")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
+                metadata: Some(meta),
+                created_at: chrono::Utc::now().to_rfc3339(),
             })
         }
         Err(e) => {
             log::error!("Gateway unavailable for memory_store: {}", e);
-            Err(format!(
-                "Gateway unavailable: {}. Please ensure AgentRT Gateway is running.",
-                e
-            ))
+            Err(format!("mem.write failed: {}. Please ensure AgentRT Gateway is running.", e))
         }
     }
 }
@@ -1096,26 +1016,26 @@ pub async fn memory_search(
     _min_relevance: Option<f64>,
     state: State<'_, AppState>,
 ) -> Result<Vec<MemoryEntry>, String> {
-    // gateway 契约：mem.search {query, top_k?}；type_filter 无对应参数，仅记日志
     if let Some(tf) = &type_filter {
-        log::warn!("memory_search: type_filter '{}' ignored (mem.search 契约不支持)", tf);
+        log::warn!("memory_search: type_filter '{}' ignored (mem.search 无该参数)", tf);
     }
-
-    let body = serde_json::json!({
-        "query": query,
-        "top_k": limit.unwrap_or(10)
-    });
-
-    match state.backend.send_jsonrpc("mem.search", body).await {
-        Ok(result) => Ok(parse_memory_entries(&result)),
-        Err(e) => {
-            log::error!("Gateway unavailable for memory_search: {}", e);
-            Err(format!(
-                "Gateway unavailable: {}. Please ensure AgentRT Gateway is running.",
-                e
-            ))
-        }
+    let body = search_params(&query, limit.unwrap_or(10));
+    let result = state
+        .backend
+        .send_jsonrpc("mem.search", body)
+        .await
+        .map_err(|e| format!("mem.search failed: {}. Please ensure AgentRT Gateway is running.", e))?;
+    let ids = parse_search_hits(&result)?;
+    let mut entries = Vec::with_capacity(ids.len());
+    for id in ids {
+        let got = state
+            .backend
+            .send_jsonrpc("mem.get", get_params(&id))
+            .await
+            .map_err(|e| format!("mem.get {} failed: {}", id, e))?;
+        entries.push(parse_get(&id, &got)?);
     }
+    Ok(entries)
 }
 
 #[tauri::command]
@@ -1124,45 +1044,29 @@ pub async fn memory_list(
     limit: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<Vec<MemoryEntry>, String> {
-    // gateway 白名单无 mem.list，使用 mem.search 空查询近似“列出全部”
     if let Some(tf) = &type_filter {
-        log::warn!("memory_list: type_filter '{}' ignored (mem.search 契约不支持)", tf);
+        log::warn!("memory_list: type_filter '{}' ignored (mem.recent 无该参数)", tf);
     }
-
-    let body = serde_json::json!({
-        "query": "",
-        "top_k": limit.unwrap_or(50)
-    });
-
-    match state.backend.send_jsonrpc("mem.search", body).await {
-        Ok(result) => Ok(parse_memory_entries(&result)),
-        Err(e) => {
-            log::error!("Gateway unavailable for memory_list: {}", e);
-            Err(format!(
-                "Gateway unavailable: {}. Please ensure AgentRT Gateway is running.",
-                e
-            ))
-        }
-    }
+    let result = state
+        .backend
+        .send_jsonrpc("mem.recent", recent_params(limit.unwrap_or(50).min(1000)))
+        .await
+        .map_err(|e| format!("mem.recent failed: {}. Please ensure AgentRT Gateway is running.", e))?;
+    parse_recent(&result)
 }
 
 #[tauri::command]
 pub async fn memory_delete(memory_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    // gateway 契约：mem.delete {id}
-    let body = serde_json::json!({"id": memory_id});
-
-    match state.backend.send_jsonrpc("mem.delete", body).await {
-        Ok(_) => {
-            log::info!("Memory deleted via gateway: {}", memory_id);
-            Ok(())
-        }
-        Err(e) => {
-            log::error!("Gateway unavailable for memory_delete: {}", e);
-            Err(format!(
-                "Gateway unavailable: {}. Please ensure AgentRT Gateway is running.",
-                e
-            ))
-        }
+    let result = state
+        .backend
+        .send_jsonrpc("mem.delete", delete_params(&memory_id))
+        .await
+        .map_err(|e| format!("mem.delete failed: {}. Please ensure AgentRT Gateway is running.", e))?;
+    if result.get("deleted").and_then(serde_json::Value::as_bool) == Some(true) {
+        log::info!("Memory deleted via mem.delete: {}", memory_id);
+        Ok(())
+    } else {
+        Err(format!("mem.delete 未确认删除: {}", memory_id))
     }
 }
 
@@ -1172,13 +1076,11 @@ pub async fn memory_clear(
     _state: State<'_, AppState>,
 ) -> Result<u64, String> {
     log::warn!("memory_clear requested (type_filter={:?})", type_filter);
-    // gateway 白名单无 mem.clear / mem.delete_all，无法批量清空
-    Err("Gateway 白名单无 mem.clear 方法，不支持批量清空记忆。请使用 mem.delete 逐条删除。".to_string())
+    Err("mem_d 未提供批量清空方法，请使用 mem.delete 逐条删除".to_string())
 }
 
 #[tauri::command]
 pub async fn context_window_stats(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    // gateway 契约：mem.count {}
     match state
         .backend
         .send_jsonrpc("mem.count", serde_json::json!({}))
@@ -1187,10 +1089,7 @@ pub async fn context_window_stats(state: State<'_, AppState>) -> Result<serde_js
         Ok(result) => Ok(result),
         Err(e) => {
             log::error!("Gateway unavailable for context_window_stats: {}", e);
-            Err(format!(
-                "Gateway unavailable: {}. Please ensure AgentRT Gateway is running.",
-                e
-            ))
+            Err(format!("mem.count failed: {}", e))
         }
     }
 }
@@ -1285,36 +1184,13 @@ pub async fn call_tool(
     arguments: String,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    log::info!(
-        "Tool called: {}({})",
-        name,
-        &arguments[..arguments.len().min(100)]
-    );
-
-    let parsed_args = serde_json::from_str::<serde_json::Value>(&arguments)
-        .unwrap_or_else(|_| serde_json::json!({"raw": arguments}));
-
-    // gateway 契约：plugin.execute {id, params}
-    let params = serde_json::json!({
-        "id": name,
-        "params": parsed_args
-    });
-
+    let preview: String = arguments.chars().take(100).collect();
+    log::info!("Tool called: {}({})", name, preview);
+    let params = crate::plugin_contract::execute_params(&name, &arguments);
     match state.backend.send_jsonrpc("plugin.execute", params).await {
         Ok(result) => {
+            let output = crate::plugin_contract::execute_output(&result)?;
             let tool_call_id = format!("tc_{}", uuid::Uuid::new_v4());
-            let output = result
-                .get("output")
-                .or_else(|| result.get("result")?.get("output"))
-                .or_else(|| result.get("data"))
-                .cloned()
-                .unwrap_or_else(|| {
-                    serde_json::Value::String(format!(
-                        "Tool '{}' executed successfully via AgentRT Gateway",
-                        name
-                    ))
-                });
-
             log::info!("Tool {} executed successfully", name);
             Ok(serde_json::json!({
                 "tool_call_id": tool_call_id,
@@ -1323,7 +1199,6 @@ pub async fn call_tool(
             }))
         }
         Err(e) => {
-            // 移除本地兜底执行：工具一律由 gateway 执行，失败直接返回错误
             log::warn!("Tool {} execution failed via gateway: {}", name, e);
             Err(format!(
                 "Tool '{}' execution failed: {}. Please ensure AgentRT Gateway is running.",
@@ -1335,27 +1210,15 @@ pub async fn call_tool(
 
 #[tauri::command]
 pub async fn list_tools(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
-    // gateway 契约：plugin.list {}
-    match state
+    let result = state
         .backend
         .send_jsonrpc("plugin.list", serde_json::json!({}))
         .await
-    {
-        Ok(result) => {
-            if let Some(tools) = result.as_array() {
-                Ok(tools.clone())
-            } else {
-                Ok(vec![])
-            }
-        }
-        Err(e) => {
-            log::warn!("Gateway unavailable for list_tools: {}", e);
-            Err(format!(
-                "Gateway unavailable for list_tools: {}. Please ensure AgentRT Gateway is running.",
-                e
-            ))
-        }
-    }
+        .map_err(|e| format!(
+            "Gateway unavailable for list_tools: {}. Please ensure AgentRT Gateway is running.",
+            e
+        ))?;
+    crate::plugin_contract::parse_list(&result)
 }
 
 #[tauri::command]
